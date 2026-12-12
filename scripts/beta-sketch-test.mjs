@@ -86,6 +86,18 @@ await test('guide acquisition and release use screen pixels, with infinite world
 	}
 });
 
+await test('center and endpoint snaps have independent switches and respect legacy preferences', () => {
+	const d = blank();
+	shape(d, 'circle', [[20, 20], [23, 20]]);
+	shape(d, 'line', [[9, 8], [6, 7]]);
+	const hit = (x, y, points, centers) => snapCandidates(d, Q(x, y), 0.25, { points, centers }, null, 'line')[0]?.snapType;
+	assert.equal(hit(20, 20, true), 'center');
+	assert.equal(hit(20, 20, true, false), undefined);
+	assert.equal(hit(20, 20, false, true), 'center');
+	assert.equal(hit(9, 8, true, false), 'endpoint');
+	assert.equal(hit(9, 8, false, true), undefined);
+});
+
 await test('guide intersections follow line midpoints and explicit endpoints through PlaneGCS', () => {
 	const d = blank();
 	const [line] = shape(d, 'line', [[20, 14], [28, 14]]);

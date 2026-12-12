@@ -188,7 +188,7 @@ function dimensionSVG(d, c, v, selected, decimals) {
 	const arrow = selected ? 'mark-selected' : 'mark';
 	const sym = `marker-start="url(#${arrow})" marker-end="url(#${arrow})"`;
 	const text = dimText(d, c, decimals);
-	const width = Math.max(24, text.length * 7 + 6);
+	const width = Math.max(24, text.length * 8.7 + 6);
 	let body = '';
 	if (radialStyles[type]) {
 		if (h.x > -width / 2 && h.x < v.w + width / 2 && h.y > -4 && h.y < v.h + 15)
@@ -265,7 +265,7 @@ function dimensionSVG(d, c, v, selected, decimals) {
 		}
 		body = line(S(a0), S(p)) + line(S(b0), S(q)) + line(S(p), S(q), sym);
 	}
-	return `<g data-dim="${c.id || ''}" fill="none" stroke="${color}" stroke-width="1">${body}<rect class="dimension-label" data-dim="${c.id || ''}" x="${h.x - width / 2}" y="${h.y - 15}" width="${width}" height="17" stroke="none" fill="var(--paper)"/>${label(xy(h.x, h.y - 3), text, color, 12)}</g>`;
+	return `<g data-dim="${c.id || ''}" fill="none" stroke="${color}" stroke-width="1">${body}<rect class="dimension-label" data-dim="${c.id || ''}" x="${h.x - width / 2}" y="${h.y - 17}" width="${width}" height="19" stroke="none" fill="var(--paper)"/>${label(xy(h.x, h.y - 3), text, color, 14)}</g>`;
 }
 function referenceSVG(key, { sheet, group }, v, selected, selectable, centers) {
 	const { e, map, pieces } = group;
@@ -339,9 +339,9 @@ function drawScene(canvas, v, d, prefs, ctx) {
 		const high = hover || (chosen.includes(id) && !measured);
 		const base = ctx.overDefined.has(id) || e.p.some(p => ctx.overDefined.has(p))
 			? 'var(--over)'
-			: ctx.fullyDefined.has(id) || (group.key && ctx.fullyDefined.has(e.id))
-				? 'var(--edge)'
-				: 'var(--under)';
+			: !prefs.showDefinitionColors || ctx.fullyDefined.has(id) || (group.key && ctx.fullyDefined.has(e.id))
+					? 'var(--edge)'
+					: 'var(--under)';
 		const col = ctx.conflicts?.includes(id) || e.p.some(p => ctx.conflicts?.includes(p))
 			? 'var(--error)'
 			: measured ? 'var(--dim-source)' : high ? 'var(--sel)' : e.construction ? 'var(--guide)' : base;
@@ -356,7 +356,7 @@ function drawScene(canvas, v, d, prefs, ctx) {
 			svg += `<circle data-hit="${id}" cx="${p.x}" cy="${p.y}" r="3.3" fill="var(--paper)" stroke="${col}"/>`;
 		}
 		if (path)
-			svg += `<g data-hit="${id}"${group.key ? ` data-instance="${group.key}"` : ''}${hover || measured ? ` data-dimension-target="${hover ? 'hover' : 'picked'}"` : ''}><path d="${path}" fill="none" stroke="transparent" stroke-width="12"/><path d="${path}" stroke-width="${high ? 2.2 : 1.6}" fill="none" stroke="${col}" ${measured ? 'stroke-dasharray="5 3"' : e.construction ? 'stroke-dasharray="8 3 2 3"' : ''}/></g>`;
+			svg += `<g data-hit="${id}"${group.key ? ` data-instance="${group.key}"` : ''}${hover || measured ? ` data-dimension-target="${hover ? 'hover' : 'picked'}"` : ''}><path d="${path}" fill="none" stroke="transparent" stroke-width="12"/><path d="${path}" stroke-width="${high ? 2.4 : 1.9}" fill="none" stroke="${col}" ${measured ? 'stroke-dasharray="5 3"' : e.construction ? 'stroke-dasharray="8 3 2 3"' : ''}/></g>`;
 		if (id === ctx.mirrorAxis && e.kind === 'line') {
 			const [a, b] = e.p.map(pid => screen(d.points[pid], v));
 			svg += line(a, b, 'data-mirror-axis stroke="var(--sel)" stroke-dasharray="5 3" pointer-events="none"');
@@ -499,7 +499,7 @@ function drawScene(canvas, v, d, prefs, ctx) {
 		const left = Math.max(2, p.x + width + 13 < w ? p.x + 11 : p.x - width - 11);
 		const top = Math.min(h - 22, p.y > 31 ? p.y - 27 : p.y + 10);
 		const glyph = markers[snap.snapType][1];
-		svg += `<g data-snap-type="${snap.snapType}" role="img" aria-label="${caption}" pointer-events="none"><g transform="translate(${p.x} ${p.y})" fill="none" stroke-linejoin="round" stroke-linecap="round"><path d="${glyph}" stroke="var(--paper)" stroke-width="4"/><path d="${glyph}" stroke="var(--sel)" stroke-width="1.8"/></g><rect x="${left}" y="${top}" width="${width}" height="19" rx="3" fill="var(--shell)" stroke="var(--line)"/><text x="${left + 6}" y="${top + 13}" font-size="11" fill="var(--ink)">${caption}</text></g>`;
+		svg += `<g data-snap-type="${snap.snapType}" role="img" aria-label="${caption}" pointer-events="none"><g transform="translate(${p.x} ${p.y})" fill="none" stroke-linejoin="round" stroke-linecap="round"><path d="${glyph}" stroke="var(--paper)" stroke-width="4"/><path d="${glyph}" stroke="var(--sel)" stroke-width="1.8"/></g><rect x="${left}" y="${top}" width="${width}" height="19" rx="3" fill="var(--shell)" stroke="var(--line)"/><text x="${left + 6}" y="${top + 13}" font-size="12" fill="var(--ink)">${caption}</text></g>`;
 	}
 	if (ctx.box) {
 		const [a, b] = ctx.box;
@@ -512,7 +512,7 @@ function drawScene(canvas, v, d, prefs, ctx) {
 		const y = h - 18;
 		svg
 			+= `<path d="M${x - l} ${y - 4}v4h${l}v-4" stroke="var(--guide)" fill="none"/>${
-				label(xy(x - l / 2, y - 7), `${format(5 * tick, d.unit)} ${d.unit}`, 'var(--guide)', 10)}`;
+				label(xy(x - l / 2, y - 7), `${format(5 * tick, d.unit)} ${d.unit}`, 'var(--guide)', 12)}`;
 	}
 	canvas.innerHTML = svg;
 }

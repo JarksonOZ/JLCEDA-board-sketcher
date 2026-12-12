@@ -5,6 +5,8 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>板框草图</title>
 <link rel="stylesheet" href="/iframe/style.css">
+<link rel="stylesheet" href="/iframe/inspector.css">
+<link rel="stylesheet" href="/iframe/settings.css">
 <script src="/iframe/app.js" defer></script>
 </head>
 <body>
@@ -13,10 +15,16 @@
   <header class="head">
     <span class="product-mark" data-icon="board"></span><span class="product">板框草图</span>
     <span class="crumb"><span class="slash">/</span><span id="documentName">PCB</span></span>
+    <span class="sep context-sep"></span>
+    <div class="ctx" role="group" aria-label="当前草图和绘制层">
+      <div class="sheet-picker"><button class="ghost-icon" id="sheetVisibility" type="button" title="显示或隐藏当前草图" aria-label="显示或隐藏当前草图" data-icon="eye"></button><button class="sheet-open-btn" id="sheetPicker" type="button" popovertarget="sheetMenu" aria-haspopup="true" title="切换草图"><span id="sheetPickerName">草图 1</span><span class="caret" aria-hidden="true"></span></button></div><button class="ghost-icon" id="newSheet" type="button" title="新建草图" aria-label="新建草图" data-icon="add"></button><button class="ghost-icon" id="deleteSheet" type="button" title="删除当前草图" aria-label="删除当前草图" data-icon="remove"></button><button class="ghost-icon" id="renameSheet" type="button" title="重命名草图" aria-label="重命名草图" data-icon="rename"></button>
+      <span class="sep"></span>
+      <label class="tag" for="drawLayer">绘制层</label><select id="drawLayer" aria-label="绘制层"></select>
+    </div>
     <span class="spring"></span>
     <button class="ghost-icon" id="undo" disabled title="撤销 (Ctrl+Z)" aria-label="撤销" data-icon="undo"></button><button class="ghost-icon" id="redo" disabled title="重做 (Ctrl+Y)" aria-label="重做" data-icon="redo"></button>
     <span class="sep"></span>
-    <div class="theme-pair"><button data-theme-choice="light" title="浅色" aria-label="浅色" data-icon="sun"></button><button data-theme-choice="dark" title="深色" aria-label="深色" data-icon="moon"></button></div>
+    <div class="theme-pair"><button data-theme-choice="light" title="切换到浅色" aria-label="切换到浅色" data-icon="sun"></button><button data-theme-choice="dark" title="切换到深色" aria-label="切换到深色" data-icon="moon"></button></div>
     <button class="ghost-icon" id="fullscreen" disabled aria-label="全屏草图" aria-pressed="false" title="全屏草图 (F11)" data-icon="fullscreen"></button>
     <span class="sep"></span>
     <button class="ghost-icon" id="settings" aria-label="设置" title="设置" data-icon="settings"></button>
@@ -24,12 +32,6 @@
   <div class="bar layer-bar" id="layerBar" role="toolbar" aria-label="常用工具与当前上下文">
     <div class="quick-list" id="quickTools"></div>
     <button class="ghost-icon" id="quickEdit" title="编辑顶部工具栏" aria-label="编辑顶部工具栏" data-icon="grip"></button>
-    <span class="sep"></span>
-    <div class="ctx">
-      <div class="sheet-picker"><button class="ghost-icon" id="sheetVisibility" type="button" title="显示或隐藏当前草图" aria-label="显示或隐藏当前草图" data-icon="eye"></button><button class="sheet-open-btn" id="sheetPicker" type="button" popovertarget="sheetMenu" aria-haspopup="true" title="切换草图"><span id="sheetPickerName">草图 1</span><span class="caret" aria-hidden="true"></span></button></div><button class="ghost-icon" id="newSheet" type="button" title="新建草图" aria-label="新建草图" data-icon="add"></button><button class="ghost-icon" id="deleteSheet" type="button" title="删除当前草图" aria-label="删除当前草图" data-icon="remove"></button><button class="ghost-icon" id="renameSheet" type="button" title="重命名草图" aria-label="重命名草图" data-icon="rename"></button>
-      <span class="sep"></span>
-      <label class="tag" for="drawLayer">层</label><select id="drawLayer" aria-label="绘制层"></select>
-    </div>
     <span class="sep"></span>
     <button class="ghost" id="readBoard" disabled title="从当前 PCB 重新读取板框" type="button"><span data-icon="convert"></span><span>读取板框</span></button>
     <button class="primary" id="place" disabled title="选择草图并放置到当前 PCB" type="button"><span data-icon="board"></span><span>放置草图</span></button>
@@ -60,11 +62,7 @@
 </div>
 <div id="entityMenu" role="menu" hidden><button id="contextComb" role="menuitem" type="button" hidden>显示曲率梳</button><button id="contextDelete" role="menuitem" type="button">删除</button></div>
 <div id="variantMenu" popover="auto" role="group" aria-label="工具绘制方式"></div>
-<dialog id="prefs"><div class="modal-head"><strong>设置</strong><span class="spring"></span><button class="compact sm" id="closePrefs" aria-label="取消设置" data-icon="close"></button></div>
-  <nav class="tabs" aria-label="设置分类"><button data-tab="colors">外观</button><button data-tab="tools">工具栏</button><button data-tab="view">视图</button><button data-tab="shortcuts">快捷键</button></nav>
-  <div id="prefsBody" class="modal-body"></div>
-  <div class="modal-foot"><button class="standard" id="resetPrefs">恢复本页默认</button><span class="spring"></span><button class="standard" id="cancelPrefs">取消</button><button class="confirm" id="savePrefs">保存设置</button></div>
-</dialog>
+<dialog id="prefs" aria-labelledby="prefsTitle"></dialog>
 <dialog id="dialogSheetName"><form method="dialog"><label>草图名称 <input id="sheetNameInput" required maxlength="60" autocomplete="off"></label><div class="buttons"><button class="standard" type="button" id="cancelSheetName">取消</button><button class="confirm" value="save">保存</button></div></form></dialog>
 <dialog id="dialogFontName"><form method="dialog"><label>字体名称 <input id="fontNameInput" required maxlength="80" autocomplete="off" placeholder="例如 思源黑体 CN"></label><p class="section-text">名称需与系统里安装的字体名一致，添加后会出现在嘉立创 EDA 的字体列表中。</p><div class="buttons"><button class="standard" type="button" id="cancelFontName">取消</button><button class="confirm" value="save">添加</button></div></form></dialog>
 <dialog id="dialogSheetDelete"><form method="dialog"><strong>删除草图</strong><p>将删除「<span id="sheetDeleteName"></span>」及其中全部几何、尺寸与关系，其他草图中引用它的几何会标记为失效。此操作可以撤销。</p><div class="buttons"><button class="standard" type="button" id="cancelSheetDelete">取消</button><button class="confirm" value="delete">删除</button></div></form></dialog>

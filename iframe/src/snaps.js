@@ -22,8 +22,10 @@ export const pointSnapPixels = 7;
 export const guideWidths = { 3: '窄 · 3 px', 5: '标准 · 5 px', 8: '宽 · 8 px' };
 export const defaultGuideWidth = 5;
 const rank = Object.keys(markers);
-function pointRoles(d) {
-	const roles = new Map([['O', { type: 'origin' }]]);
+function pointRoles(d, { points = true, centers = points } = {}) {
+	const roles = new Map();
+	if (points)
+		roles.set('O', { type: 'origin' });
 	for (const e of Object.values(d.entities)) {
 		for (const [i, id] of e.p.entries()) {
 			let role = 'control';
@@ -37,6 +39,8 @@ function pointRoles(d) {
 			else if (e.kind === 'point') {
 				role = 'point';
 			}
+			if (role === 'center' ? !centers : !points)
+				continue;
 			const existing = roles.get(id);
 			if (!existing || rank.indexOf(role) < rank.indexOf(existing.type)) {
 				const names = { polygon: '多边形中心', ellipse: '椭圆中心', ellipseArc: '椭圆中心', slot: '端圆圆心' };
@@ -47,10 +51,11 @@ function pointRoles(d) {
 	}
 	return roles;
 }
-export function nearestSketchPoint(d, q, tol, accept = () => true) {
+export function nearestSketchPoint(d, q, tol, accept = () => true, options) {
 	let ref;
+	const enabled = options && pointRoles(d, options);
 	for (const [id, point] of Object.entries(d.points)) {
-		if (!accept(id))
+		if (!accept(id) || (enabled && !enabled.has(id)))
 			continue;
 		const n = dist(q, point);
 		if (n < tol) {
@@ -60,7 +65,7 @@ export function nearestSketchPoint(d, q, tol, accept = () => true) {
 	}
 	if (!ref)
 		return null;
-	const role = pointRoles(d).get(ref);
+	const role = (enabled || pointRoles(d)).get(ref);
 	return { ...d.points[ref], ref, snapType: role?.type || 'control', snapName: role?.label };
 }
 function guideSnap(q, anchors, pixel, held, width) {
@@ -106,13 +111,15 @@ export function snapCandidates(d, q, tol, opts, prev, tool, { held = [], width =
 		if (distance < limit)
 			points.push({ ...p, snapType: type, distance });
 	};
-	if (opts.points) {
-		const roles = pointRoles(d);
+	if (opts.points || opts.centers) {
+		const roles = pointRoles(d, { points: !!opts.points, centers: opts.centers });
 		for (const [id, p] of Object.entries(d.points)) {
 			if (exclude?.has(id))
 				continue;
 			const role = roles.get(id);
-			const target = { ...p, ref: id, snapName: role?.label, snapType: role?.type || 'control' };
+			if (!role)
+				continue;
+			const target = { ...p, ref: id, snapName: role.label, snapType: role.type };
 			offer(target, target.snapType);
 			if (opts.guides && ['endpoint', 'center', 'point'].includes(target.snapType))
 				anchors.push(target);

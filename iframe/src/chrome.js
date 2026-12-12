@@ -1,5 +1,7 @@
 import { variants } from './commands.js';
+import { format, units } from './geometry.js';
 import { defaultGestures, gestureDirections } from './gestures.js';
+import { fixedSketchDecimal } from './precision.js';
 import { defaultGuideWidth, guideWidths, markers } from './snaps.js';
 
 export const toolKeys = { v: 'select', l: 'line', r: 'rect', c: 'circle', a: 'arc', d: 'dim', t: 'text' };
@@ -18,6 +20,8 @@ export function attachChrome(api) {
 		`<rect x="${x - 1.15}" y="${y - 1.15}" width="2.3" height="2.3" fill="currentColor" stroke="none"/>`;
 	const box = (x, y, w, h, r = 0) => `<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="${r}"/>`;
 	const icons = {
+		prefSearch: ring(10, 10, 6.5) + p('M15 15l6 6'),
+		prefKeys: box(2, 5, 20, 14, 2) + p('M6 9h.5M10 9h.5M14 9h.5M18 9h.5M6 12h.5M10 12h.5M14 12h.5M18 12h.5M8 15h8'),
 		merge: p('m3 17 6-5m2-1 10-7m-12 8 3-1') + pt(9, 12) + pt(12, 11),
 		undo: p('M9 5 3 11l6 6M4 11h10a6 6 0 0 1 6 6'),
 		redo: p('m15 5 6 6-6 6m5-6H10a6 6 0 0 0-6 6'),
@@ -268,7 +272,7 @@ export function attachChrome(api) {
 	]);
 	const initialQuick = ['select', 'dim', 'construction', 'constructionToggle', 'trim', 'offset', 'mirror', 'linear', 'polar'];
 	const gestureTools = ['select', 'line', 'arc', 'rect', 'circle', 'slot', 'polygon', 'ellipse', 'spline', 'construction', 'point', 'text', 'dim', 'relations', 'trim', 'extend', 'fillet', 'chamfer', 'offset', 'mirror', 'linear', 'polar'];
-	const initialSide = [
+	const previousSide = [
 		'line',
 		'arc',
 		'rect',
@@ -309,6 +313,7 @@ export function attachChrome(api) {
 		'linear',
 		'polar',
 	];
+	const initialSide = Object.keys(cmds).filter(id => previousSide.includes(id));
 	const defaultColors = {
 		light: {
 			shell: '#ffffff',
@@ -355,18 +360,19 @@ export function attachChrome(api) {
 	};
 	const clone = v => JSON.parse(JSON.stringify(v));
 	const snapOptions = {
-		points: '端点、圆心与定义点',
+		points: '端点与定义点',
 		midpoints: '中点',
-		quadrants: '象限',
+		centers: '圆心',
+		quadrants: '象限点',
 		crossings: '交点',
-		nearest: '曲线上最近点',
+		nearest: '最近点',
+		tangents: '切点',
 		orthogonal: '水平与竖直',
 		guides: '关键点与世界轴延长线',
 		angles: '15° 角度增量',
-		tangents: '切线',
 	};
 	const defaults = {
-		toolVersion: 7,
+		toolVersion: 8,
 		gesturesEnabled: true,
 		gestures: defaultGestures,
 		snapEnabled: true,
@@ -376,22 +382,21 @@ export function attachChrome(api) {
 		colors: defaultColors,
 		quick: initialQuick,
 		side: initialSide,
-		left: 184,
-		right: 230,
-		bar: 52,
+		left: 86,
+		right: 258,
+		bar: 43,
 		leftOpen: true,
 		rightOpen: true,
 		grid: true,
 		dimensions: true,
+		showDefinitionColors: false,
 		dimensionDecimals: null,
 		centers: true,
 		unit: 'mm',
 	};
 	const prefKey = 'board-sketch.workspace.beta1';
 	const clamp = (n, lo, hi) => Math.max(lo, Math.min(hi, n));
-	// The tool buttons stack an icon over a caption, so the bar cannot be squeezed below the
-	// point where the caption is clipped away.
-	const minBarHeight = 48;
+	const minBarHeight = 38;
 	function loadPrefs() {
 		const valid = clone(defaults);
 		try {
@@ -400,6 +405,8 @@ export function attachChrome(api) {
 				if (typeof data.snap?.[k] === 'boolean')
 					valid.snap[k] = data.snap[k];
 			}
+			if (typeof data.snap?.centers !== 'boolean')
+				valid.snap.centers = valid.snap.points;
 			if (Object.hasOwn(guideWidths, data.guideWidth))
 				valid.guideWidth = Number(data.guideWidth);
 			if (dimensionPlaces.includes(data.dimensionDecimals))
@@ -452,7 +459,17 @@ export function attachChrome(api) {
 				if (Number.isFinite(data[k]))
 					valid[k] = clamp(data[k], lo, hi);
 			}
-			for (const k of ['leftOpen', 'rightOpen', 'snapEnabled', 'grid', 'dimensions', 'centers', 'gesturesEnabled']) {
+			if (Number(data.toolVersion || 0) < 8) {
+				// Migrate only old defaults. Preserve customized widths, palettes and tool order.
+				for (const [key, old] of Object.entries({ left: 184, right: 230, bar: 52 })) {
+					if (data[key] === old)
+						valid[key] = defaults[key];
+				}
+				if (valid.side.join() === previousSide.join())
+					valid.side = [...initialSide];
+				valid.showDefinitionColors = ['light', 'dark'].some(t => valid.colors[t].under !== defaultColors[t].under);
+			}
+			for (const k of ['leftOpen', 'rightOpen', 'snapEnabled', 'grid', 'dimensions', 'centers', 'gesturesEnabled', 'showDefinitionColors']) {
 				if (typeof data[k] === 'boolean')
 					valid[k] = data[k];
 			}
@@ -501,15 +518,16 @@ export function attachChrome(api) {
 	const snapGroup = $('snapGroup');
 	const snapMenu = $('snapMenu');
 	const snapList = $('snapOptions');
+	const snapSymbols = { points: 'endpoint', centers: 'center', midpoints: 'midpoint', quadrants: 'quadrant', crossings: 'crossing', nearest: 'nearest', orthogonal: 'horizontal', guides: 'guidePair', angles: 'angle', tangents: 'tangent' };
+	const snapIcon = type => `<svg class="ico" viewBox="-9 -9 18 18" aria-hidden="true"><path d="${markers[type][1]}"/></svg>`;
 	for (const [k, label] of Object.entries(snapOptions)) {
 		const row = document.createElement('label');
 		const input = document.createElement('input');
 		input.type = 'checkbox';
 		input.dataset.quickSnap = k;
-		const symbols = { points: ['endpoint', 'center'], midpoints: ['midpoint'], quadrants: ['quadrant'], crossings: ['crossing'], nearest: ['nearest'], orthogonal: ['horizontal', 'vertical'], guides: ['guidePair'], angles: ['angle'], tangents: ['tangent'] };
 		const icons = document.createElement('span');
 		icons.className = 'snap-key';
-		icons.innerHTML = symbols[k].map(type => `<svg viewBox="-8 -8 16 16" aria-hidden="true"><path d="${markers[type][1]}"/></svg>`).join('');
+		icons.innerHTML = snapIcon(snapSymbols[k]) + (k === 'orthogonal' ? snapIcon('vertical') : '');
 		row.append(input, icons, document.createTextNode(label));
 		snapList.append(row);
 	}
@@ -551,6 +569,8 @@ export function attachChrome(api) {
 		for (let i = 0; i < prefs.quick.length; i++) {
 			const id = prefs.quick[i];
 			const next = prefs.quick[i + 1];
+			if (i && id === 'construction' && prefs.quick[i - 1] === 'dim')
+				quickHTML.push('<span class="sep"></span>');
 			if ((id === 'linear' && next === 'polar') || (id === 'polar' && next === 'linear')) {
 				quickHTML.push(
 					`<div class="array-pair" role="group" aria-label="草图阵列">${
@@ -604,13 +624,14 @@ export function attachChrome(api) {
 		const root = document.documentElement;
 		root.dataset.theme = prefs.theme;
 		for (const [k, v] of Object.entries(prefs.colors[prefs.theme])) root.style.setProperty(`--${k}`, v);
-		const budget = Math.max(90, ($('app').clientWidth || window.innerWidth) - 250);
+		const budget = Math.max((prefs.leftOpen ? minLibraryWidth : 0) + (prefs.rightOpen ? 155 : 0), ($('app').clientWidth || window.innerWidth) - 250);
 		const lw = prefs.leftOpen ? prefs.left : 0;
 		const rw = prefs.rightOpen ? prefs.right : 0;
 		const ratio = Math.min(1, budget / Math.max(1, lw + rw));
+		const left = lw ? clamp(lw * ratio, minLibraryWidth, budget - (rw ? 155 : 0)) : 0;
 		for (const [k, n] of [
-			['left', prefs.leftOpen ? Math.max(minLibraryWidth, lw * ratio) : 0],
-			['right', rw * ratio],
+			['left', left],
+			['right', rw ? clamp(rw * ratio, 155, budget - left) : 0],
 			['bar', clamp(prefs.bar, minBarHeight, 78)],
 		])
 			root.style.setProperty(`--${k}`, `${n}px`);
@@ -688,23 +709,89 @@ export function attachChrome(api) {
 	}, { passive: false });
 
 	const modal = $('prefs');
+	const pages = {
+		colors: ['sun', '外观与主题'],
+		view: ['dim', '尺寸与单位'],
+		snap: ['magnet', '绘图与捕捉'],
+		tools: ['sliders', '工具栏'],
+		shortcuts: ['prefKeys', '快捷键与手势'],
+	};
+	const displayOptions = { dimensions: '已创建的尺寸标注', centers: '中心线与中心标记', grid: '网格', showDefinitionColors: '按定义状态着色' };
+	const shortcutGroups = [
+		['工具', Object.entries(toolKeys).map(([key, tool]) => [key.toUpperCase(), cmds[tool].name])],
+		['选择', [
+			['单击', '选择实体或定义点'],
+			['Ctrl+单击', '增加或移除选择'],
+			['Shift+单击', '选择整条闭合轮廓'],
+			['Alt+单击', '穿透选择重叠的下层几何'],
+			['拖框（左→右）', '窗口选择'],
+			['拖框（右→左）', '交叉选择'],
+			['Ctrl+拖框', '追加到当前选择'],
+			['Shift+拖框', '按整条轮廓选择'],
+			['Ctrl+A', '全选当前草图'],
+			['Ctrl+I', '反选当前草图'],
+			['Esc', '清空选择，再按退出当前工具'],
+			['Del / Backspace', '删除所选实体'],
+		]],
+		['绘制与捕捉', [
+			['Tab / Shift+Tab', '切换重叠的捕捉候选'],
+			['Tab', '绘制时跳到主要尺寸输入'],
+			['Alt', '按住暂时禁用捕捉'],
+			['Enter', '结束样条，应用当前编辑'],
+		]],
+		['视图', [
+			['F', '适合窗口'],
+			['F3', '切换对象捕捉'],
+			['F11', '全屏草图'],
+			['空格 + 拖动', '平移画布'],
+		]],
+		['编辑', [
+			['Ctrl+Z', '撤销'],
+			['Ctrl+Y / Ctrl+Shift+Z', '重做'],
+			['Ctrl+C / Ctrl+V', '复制粘贴草图对象、尺寸及关系'],
+			['Ctrl+X', '剪切草图对象、尺寸及关系'],
+		]],
+	];
+	modal.innerHTML = `<header class="pref-head"><h1 id="prefsTitle">设置</h1>
+		<label class="pref-search">${icon('prefSearch')}<input type="search" id="prefsQuery" placeholder="搜索设置或命令" aria-label="搜索设置或命令" autofocus autocomplete="off"></label>
+		<button id="closePrefs" title="取消设置" aria-label="取消设置">${icon('close')}</button></header>
+		<div class="pref-middle"><nav id="prefsNav" aria-label="设置分类">${Object.entries(pages).map(([id, [symbol, name]]) =>
+			`${id === 'colors' ? '<p>草图</p>' : id === 'tools' ? '<p>操作</p>' : ''}<button data-tab="${id}">${icon(symbol)}${name}</button>`).join('')}</nav>
+		<div id="prefsBody"></div></div>
+		<footer class="pref-foot"><button id="resetPrefs">恢复本组默认</button><button id="cancelPrefs">取消</button><button id="savePrefs">应用设置</button></footer>`;
 	const bodyPrefs = $('prefsBody');
+	const query = $('prefsQuery');
 	let beforePrefs = null;
 	let tab = 'colors';
 	let zone = 'quick';
 	let role = 'paper';
 	let moving = null;
+	let pendingUnit;
+	let widerLeft;
 	function launchPrefs(next, where, el) {
 		beforePrefs = clone(prefs);
+		pendingUnit = prefs.unit;
+		widerLeft = prefs.left >= 80 ? prefs.left : defaults.left;
 		focusReturn = el;
-		tab = next;
-		if (where)
-			zone = where;
-		moving = null;
-		buildPrefs();
+		zone = where || 'quick';
+		showPage(next);
 		modal.showModal();
 	}
 	function finishPrefs(save) {
+		if (save && pendingUnit !== prefs.unit) {
+			// The status bar also converts unfinished numeric input. Only commit it on Apply.
+			$('units').value = pendingUnit;
+			$('units').dispatchEvent(new Event('change'));
+			if (prefs.unit !== pendingUnit) {
+				$('units').value = prefs.unit;
+				showPage('view');
+				const warning = document.createElement('p');
+				warning.setAttribute('role', 'alert');
+				warning.textContent = '无法切换单位，请先检查草图属性栏中的数值。';
+				bodyPrefs.append(warning);
+				return;
+			}
+		}
 		if (!save && beforePrefs)
 			prefs = beforePrefs;
 		if (save)
@@ -715,107 +802,127 @@ export function attachChrome(api) {
 		focusReturn?.focus();
 		focusReturn = null;
 	}
-	function shadeUI() {
-		const current = prefs.colors[prefs.theme][role];
-		$('wheel').value = current;
-		const rgb = [current.slice(1, 3), current.slice(3, 5), current.slice(5, 7)].map(v => Number.parseInt(v, 16));
-		['R', 'G', 'B'].forEach((k, i) => {
-			$(`rgb${k}`).value = rgb[i];
-		});
-		$('hex').textContent = current.toUpperCase();
+	function showPage(next) {
+		tab = next;
+		query.value = '';
+		moving = null;
+		$('resetPrefs').disabled = false;
+		modal.querySelectorAll('[data-tab]').forEach(b => press(b, b.dataset.tab === tab));
+		buildPrefs();
 	}
-	function useColor(hex) {
-		prefs.colors[prefs.theme][role] = hex;
-		applyStyle();
-		draw();
-		shadeUI();
-		const chip = bodyPrefs.querySelector(`[data-role="${role}"] i`);
-		if (chip)
-			chip.style.background = hex;
+	const checked = value => value ? 'checked' : '';
+	const checkbox = (k, name) => `<label class="pref-check"><input type="checkbox" data-view="${k}" ${checked(prefs[k])}>${name}</label>`;
+	function sampleLength(value) {
+		const places = prefs.dimensionDecimals;
+		const number = places == null ? format(value, pendingUnit) : fixedSketchDecimal(value / units[pendingUnit], places);
+		return `${number} ${pendingUnit}`;
+	}
+	function appearance() {
+		const rgb = ['R', 'G', 'B'];
+		bodyPrefs.innerHTML = `<div class="pref-line"><h2>外观与主题</h2><div class="pref-segment" aria-label="主题">${
+			[['light', 'sun', '浅色'], ['dark', 'moon', '深色']].map(([id, glyph, name]) =>
+				`<button data-palette="${id}" aria-pressed="${prefs.theme === id}">${icon(glyph)}${name}</button>`).join('')}</div></div>
+			<svg class="pref-sample" viewBox="0 0 600 126" role="img" aria-label="草图配色预览">
+				<g stroke="var(--edge)" stroke-width="2" fill="none"><path d="M97 95V58A26 26 0 0 1 123 32H377L404 59V95Z"/><circle cx="143" cy="64" r="16"/><rect x="226" y="53" width="84" height="22" rx="11"/></g>
+				<path d="M65 64H428M143 13V113M367 18V113" stroke="var(--guide)" stroke-dasharray="13 3 2 3"/>
+				<circle cx="367" cy="64" r="15" stroke="var(--sel)" stroke-width="2.5" fill="var(--sel)" fill-opacity=".08"/>
+				<path d="M378 53L411 20H545" stroke="var(--dim)" fill="none"/><text class="mono" x="418" y="16" fill="var(--dim)">Ø${sampleLength(6)}</text>
+				<path stroke="var(--axisX)" d="M34 99h24M58 99l-6-3v6z" fill="var(--axisX)"/><path stroke="var(--axisY)" fill="var(--axisY)" d="M34 75v24M34 75l-3 6h6z"/>
+			</svg>
+			<h3>界面与图元颜色</h3><div class="pref-swatches">${Object.entries(roleNames).map(([id, name]) =>
+				`<button data-role="${id}" aria-pressed="${id === role}" title="调整${name}颜色"><i style="background:var(--${id})"></i>${name}</button>`).join('')}</div>
+			<div class="pref-picker"><b>${roleNames[role]}</b><input id="wheel" type="color" aria-label="${roleNames[role]}色盘"><span id="hex" class="mono"></span>
+			<div class="pref-rgb">${rgb.map(k => `<label>${k}<input class="mono" id="rgb${k}" type="number" min="0" max="255" step="1" required></label>`).join('')}</div></div>`;
+		function shade(hex, fromRGB) {
+			$('wheel').value = hex;
+			$('hex').textContent = hex.toUpperCase();
+			if (!fromRGB)
+				rgb.forEach((k, i) => { $(`rgb${k}`).value = Number.parseInt(hex.slice(1 + 2 * i, 3 + 2 * i), 16); });
+		}
+		function useColor(hex, fromRGB = false) {
+			prefs.colors[prefs.theme][role] = hex;
+			applyStyle();
+			draw();
+			shade(hex, fromRGB);
+		}
+		shade(prefs.colors[prefs.theme][role]);
+		$('wheel').oninput = e => useColor(e.target.value);
+		for (const k of rgb) {
+			const input = $(`rgb${k}`);
+			input.oninput = () => {
+				const parts = rgb.map(key => $(`rgb${key}`).valueAsNumber);
+				if (parts.every(n => Number.isInteger(n) && n >= 0 && n <= 255))
+					useColor(`#${parts.map(n => n.toString(16).padStart(2, '0')).join('')}`, true);
+			};
+			input.onblur = () => {
+				if (!input.validity.valid && input.isConnected)
+					shade(prefs.colors[prefs.theme][role]);
+			};
+		}
 	}
 	function buildPrefs() {
-		document.querySelectorAll('[data-tab]').forEach(b => press(b, b.dataset.tab === tab));
 		bodyPrefs.scrollTop = 0;
 		if (tab === 'colors') {
-			bodyPrefs.innerHTML = `<div class="form-line"><label>主题</label><div class="theme-options"><button class="standard" data-palette="light" aria-pressed="${prefs.theme === 'light'}">浅色</button><button class="standard" data-palette="dark" aria-pressed="${prefs.theme === 'dark'}">深色</button></div></div>
-  <div class="tokens">${Object.entries(roleNames)
-		.map(
-			([id, name]) =>
-				`<button data-role="${id}" aria-pressed="${id === role}" title="调整${name}颜色"><i style="background:${prefs.colors[prefs.theme][id]}"></i>${name}</button>`,
-		)
-		.join('')}</div>
-  <div class="form-line"><label for="wheel">${roleNames[role]}色盘</label><input type="color" id="wheel" class="swatch"><span class="mono" id="hex"></span></div>
-  <div class="form-line"><label>RGB</label>${['R', 'G', 'B'].map(k => `<label for="rgb${k}">${k}</label><input class="rgb mono" id="rgb${k}" type="number" min="0" max="255" step="1">`).join('')}</div>`;
-			shadeUI();
-			$('wheel').oninput = e => useColor(e.target.value);
-			for (const k of ['R', 'G', 'B']) {
-				$(`rgb${k}`).oninput = () => {
-					const parts = ['R', 'G', 'B'].map((key) => {
-						const s = $(`rgb${key}`).value;
-						return /^\d{1,3}$/.test(s) && Number(s) <= 255 ? Number(s) : Number.NaN;
-					});
-					if (parts.every(Number.isFinite))
-						useColor(`#${parts.map(n => n.toString(16).padStart(2, '0')).join('')}`);
-				};
-			}
+			appearance();
+		}
+		else if (tab === 'view') {
+			bodyPrefs.innerHTML = `<h2>尺寸与单位</h2><div class="pref-pair"><label class="pref-line">长度单位
+				<select id="prefUnit">${['dm', 'mm', 'm', 'inch', 'mil'].map(u => `<option ${u === pendingUnit ? 'selected' : ''}>${u}</option>`).join('')}</select></label>
+				<label class="pref-line">小数位<select id="dimensionDecimals"><option value="">自动</option>${dimensionPlaces.map(places =>
+					`<option value="${places}" ${places === prefs.dimensionDecimals ? 'selected' : ''}>${places} 位</option>`).join('')}</select></label></div>
+				<div class="pref-examples mono" id="unitSamples" aria-live="polite"></div>
+				<hr><h3>画布显示</h3><div class="pref-pair">${Object.entries(displayOptions).map(([k, label]) => checkbox(k, label)).join('')}</div>`;
+			const examples = () => {
+				$('unitSamples').innerHTML = `<span>${sampleLength(36)}</span><span>Ø${sampleLength(6)}</span><span>R${sampleLength(18)}</span>`;
+			};
+			examples();
+			$('prefUnit').onchange = (e) => {
+				pendingUnit = e.target.value;
+				examples();
+			};
+			$('dimensionDecimals').onchange = (e) => {
+				prefs.dimensionDecimals = e.target.value === '' ? null : Number(e.target.value);
+				examples();
+				fullRender();
+			};
+		}
+		else if (tab === 'snap') {
+			bodyPrefs.innerHTML = `<div class="pref-line"><h2>绘图与捕捉</h2><kbd>F3</kbd></div>
+				<div class="pref-master">${checkbox('snapEnabled', '启用对象捕捉')}</div>
+				<hr><h3>几何捕捉</h3><div class="pref-pair">${Object.entries(snapOptions).map(([k, label]) =>
+					`<label class="pref-check"><input type="checkbox" data-snap="${k}" ${checked(prefs.snap[k])}>${snapIcon(snapSymbols[k])}${label}</label>`).join('')}</div>
+				<hr><div class="pref-line pref-guide"><h3>延长线吸附范围</h3><div class="pref-segment" id="guideWidth">${Object.entries(guideWidths).map(([width, label]) =>
+					`<button data-width="${width}" title="${label}" aria-pressed="${prefs.guideWidth === Number(width)}">${width} px</button>`).join('')}</div></div>
+				<p class="pref-hint">按住 Alt 暂停捕捉，按 Tab 切换重叠的候选点。</p>`;
 		}
 		else if (tab === 'tools') {
-			bodyPrefs.innerHTML = `<div class="form-line"><label for="zone">编辑位置</label><select class="form-select" id="zone"><option value="quick">顶部工具栏</option><option value="side">左侧工具箱</option></select></div>
-  <p class="section-text">勾选要显示的工具。拖动手柄或使用箭头调整顺序。</p><div id="configList" class="tool-config"></div>`;
+			bodyPrefs.innerHTML = `<h2>工具栏</h2><div class="pref-line"><select id="zone" aria-label="编辑位置"><option value="quick">顶部工具栏</option><option value="side">左侧工具栏</option></select>
+				<label class="pref-check"><input id="prefThin" type="checkbox" ${checked(prefs.left < 80)}>左侧使用单列</label></div>
+				<div id="configList"><section><div class="pref-line"><span id="shownCount"></span></div><div class="pref-catalog" id="shownTools"></div></section>
+				<section><div class="pref-line">可添加<input type="search" id="toolFilter" placeholder="筛选工具" aria-label="筛选可添加的工具"></div><div class="pref-catalog" id="availableTools"></div></section></div>`;
 			$('zone').value = zone;
 			$('zone').onchange = (e) => {
 				zone = e.target.value;
+				$('toolFilter').value = '';
 				renderList();
+				$('shownTools').scrollTop = 0;
+				$('availableTools').scrollTop = 0;
+			};
+			$('toolFilter').oninput = renderList;
+			$('prefThin').onchange = (e) => {
+				prefs.left = e.target.checked ? minLibraryWidth : widerLeft;
+				fullRender();
 			};
 			renderList();
 		}
 		else if (tab === 'shortcuts') {
-			const groups = [
-				['工具', Object.entries(toolKeys).map(([key, tool]) => [key.toUpperCase(), cmds[tool].name])],
-				['选择', [
-					['单击', '选择实体或定义点'],
-					['Ctrl+单击', '增加或移除选择'],
-					['Shift+单击', '选择整条闭合轮廓'],
-					['Alt+单击', '穿透选择重叠的下层几何'],
-					['拖框（左→右）', '窗口选择'],
-					['拖框（右→左）', '交叉选择'],
-					['Ctrl+拖框', '追加到当前选择'],
-					['Shift+拖框', '按整条轮廓选择'],
-					['Ctrl+A', '全选当前草图'],
-					['Ctrl+I', '反选当前草图'],
-					['Esc', '清空选择；再按退出当前工具'],
-					['Del / Backspace', '删除所选实体'],
-				]],
-				['绘制与捕捉', [
-					['Tab / Shift+Tab', '切换重叠的捕捉候选'],
-					['Tab', '绘制时跳到主要尺寸输入'],
-					['Alt', '按住暂时禁用捕捉'],
-					['Enter', '结束样条；应用当前编辑'],
-				]],
-				['视图', [
-					['F', '适合窗口'],
-					['F3', '切换对象捕捉'],
-					['F11', '全屏草图'],
-					['空格 + 拖动', '平移画布'],
-				]],
-				['编辑', [
-					['Ctrl+Z', '撤销'],
-					['Ctrl+Y / Ctrl+Shift+Z', '重做'],
-					['Ctrl+C / Ctrl+V', '复制粘贴草图对象、尺寸及关系'],
-					['Ctrl+X', '剪切草图对象、尺寸及关系'],
-				]],
-			];
-			const shortcuts = groups.map(([title, list]) =>
-				`<h4 class="shortcut-group">${title}</h4><dl class="shortcut-list">${
-					list.map(([key, action]) => `<dt>${action}</dt><dd><kbd>${key}</kbd></dd>`).join('')
-				}</dl>`).join('');
-			bodyPrefs.innerHTML = `<fieldset class="gesture-settings"><legend>鼠标手势</legend>
-				<label class="checkline"><input id="gesturesEnabled" type="checkbox" ${prefs.gesturesEnabled ? 'checked' : ''}>启用四向手势</label>
-				<p class="section-text">右键按住，划向命令并松开。停在圆环中央松开可取消。</p>
-				<div class="gesture-bindings">${Object.entries(gestureDirections).map(([direction, label]) => `<label>${label}
-					<select class="form-select" data-gesture-binding="${direction}">${gestureTools.map(id =>
-						`<option value="${id}" ${prefs.gestures[direction] === id ? 'selected' : ''}>${cmds[id].name}</option>`).join('')}</select>
-				</label>`).join('')}</div></fieldset>${shortcuts}`;
+			bodyPrefs.innerHTML = `<div class="pref-line"><h2>快捷键与手势</h2><label class="pref-check"><input id="gesturesEnabled" type="checkbox" ${checked(prefs.gesturesEnabled)}>启用四向手势</label></div>
+				<div class="pref-pair pref-directions">${Object.entries(gestureDirections).map(([direction, label]) =>
+					`<label class="pref-line">向${label}<select data-gesture-binding="${direction}">${gestureTools.map(id =>
+						`<option value="${id}" ${prefs.gestures[direction] === id ? 'selected' : ''}>${cmds[id].name}</option>`).join('')}</select></label>`).join('')}</div>
+				<p class="pref-hint">按住右键划向命令并松开，回到圆环中央松开可取消。</p>
+				<hr><h3>键盘操作</h3>${shortcutGroups.map(([name, rows]) =>
+					`<h4>${name}</h4><div class="shortcut-list">${rows.map(([key, action]) => `<div class="pref-line"><span>${action}</span><kbd>${key}</kbd></div>`).join('')}</div>`).join('')}`;
 			$('gesturesEnabled').onchange = (e) => {
 				prefs.gesturesEnabled = e.target.checked;
 			};
@@ -825,47 +932,26 @@ export function attachChrome(api) {
 				};
 			});
 		}
-		else {
-			const widthOptions = Object.entries(guideWidths).map(([width, label]) => (
-				`<option value="${width}" ${Number(width) === prefs.guideWidth ? 'selected' : ''}>${label}</option>`
-			)).join('');
-			bodyPrefs.innerHTML
-				= `${[
-					['snapEnabled', '启用对象捕捉'],
-					['grid', '网格'],
-					['centers', '中心线与中心标记'],
-					['dimensions', '已创建的尺寸标注'],
-				]
-					.map(
-						([k, name]) =>
-							`<label class="checkline"><input type="checkbox" data-view="${k}" ${prefs[k] ? 'checked' : ''}>${name}</label>`,
-					)
-					.join('')
-				}<div class="form-line"><label for="dimensionDecimals">尺寸小数位</label><select class="form-select" id="dimensionDecimals">
-					<option value="">自动</option>${dimensionPlaces.map(places =>
-						`<option value="${places}" ${places === prefs.dimensionDecimals ? 'selected' : ''}>${places} 位</option>`).join('')}</select></div>
-				<h3 class="section-label">几何捕捉</h3>${
-	Object.entries(snapOptions)
-		.map(
-			([k, label]) =>
-				`<label class="checkline"><input type="checkbox" data-snap="${k}" ${prefs.snap[k] ? 'checked' : ''}>${label}</label>`,
-		)
-		.join('')}<div class="form-line"><label for="guideWidth">延长线吸附范围</label><select class="form-select" id="guideWidth">${widthOptions}</select></div>`;
-		}
 	}
 	function renderList() {
 		const chosen = prefs[zone];
-		const order = [...chosen, ...Object.keys(cmds).filter(k => !chosen.includes(k))];
-		$('configList').innerHTML = order
-			.map((id) => {
-				const c = cmds[id];
-				const at = chosen.indexOf(id);
-				return `<div class="config-row" data-row="${id}"><input id="tool-${id}" type="checkbox" data-toggle="${id}" ${at >= 0 ? 'checked' : ''}>${icon(id)}<label for="tool-${id}">${c.name}</label>
-  <button class="compact sm" data-reorder="${id}" data-dir="-1" ${at <= 0 ? 'disabled' : ''} title="上移${c.name}" aria-label="上移${c.name}">${icon('up')}</button>
-  <button class="compact sm" data-reorder="${id}" data-dir="1" ${at < 0 || at === chosen.length - 1 ? 'disabled' : ''} title="下移${c.name}" aria-label="下移${c.name}">${icon('down')}</button>
-  <span class="drag-icon" draggable="${at >= 0}" title="${at >= 0 ? '拖动排序' : '勾选后可排序'}">${icon('grip')}</span></div>`;
-			})
-			.join('');
+		const term = $('toolFilter').value.trim().toLowerCase();
+		const options = Object.keys(cmds).filter(id => !chosen.includes(id) && `${cmds[id].name} ${id}`.toLowerCase().includes(term));
+		const row = (id, selected) => {
+			const name = cmds[id].name;
+			const action = `${selected ? '移出' : '添加'}${name}`;
+			const index = chosen.indexOf(id);
+			const arrows = (selected ? [-1, 1] : []).map((dir) => {
+				const label = `${dir === -1 ? '上移' : '下移'}${name}`;
+				return `<button data-reorder="${id}" data-dir="${dir}" aria-label="${label}" title="${label}" ${index + dir < 0 || index + dir >= chosen.length ? 'disabled' : ''}>${icon(dir === -1 ? 'up' : 'down')}</button>`;
+			}).join('');
+			return `<div class="pref-row" data-row="${id}">${selected ? `<span class="drag-icon" draggable="true" title="拖动排序，也可按 Alt 和上、下键">${icon('grip')}</span>` : ''}
+				<label for="tool-${id}" title="${name}">${icon(id)}<span>${name}</span></label>${arrows}
+				<input type="checkbox" id="tool-${id}" data-toggle="${id}" ${checked(selected)} title="${action}" aria-label="${action}"></div>`;
+		};
+		$('shownCount').textContent = `已显示 · ${chosen.length}`;
+		$('shownTools').innerHTML = chosen.map(id => row(id, true)).join('') || '<p class="pref-hint">尚未添加工具</p>';
+		$('availableTools').innerHTML = options.map(id => row(id, false)).join('') || `<p class="pref-hint">${term ? '没有匹配的工具' : '已添加全部工具'}</p>`;
 	}
 	function updateOrder(id, pos) {
 		const list = prefs[zone];
@@ -876,56 +962,112 @@ export function attachChrome(api) {
 		list.splice(pos, 0, id);
 		refreshControls();
 		renderList();
+		$(`tool-${id}`).focus();
+	}
+	const topics = [
+		...Object.entries(pages).map(([page, [, label]]) => ({ page, label })),
+		...['浅色', '深色', '色盘与 RGB 颜色'].map(label => ({ page: 'colors', label })),
+		...Object.entries(roleNames).map(([color, label]) => ({ page: 'colors', color, label })),
+		...['长度单位', '小数位', ...Object.values(displayOptions)].map(label => ({ page: 'view', label })),
+		...['启用对象捕捉', '延长线吸附范围', ...Object.values(snapOptions)].map(label => ({ page: 'snap', label })),
+		...['顶部工具栏', '左侧工具栏', '单列与双列'].map(label => ({ page: 'tools', label })),
+		...Object.entries(cmds).map(([tool, command]) => ({ page: 'tools', tool, label: command.name })),
+		{ page: 'shortcuts', label: '鼠标四向手势' },
+		...shortcutGroups.flatMap(([, list]) => list.map(([key, action]) => ({ page: 'shortcuts', label: `${action}  ${key}`, shortcut: key }))),
+	];
+	query.oninput = () => {
+		const term = query.value.trim().toLowerCase();
+		if (!term)
+			return showPage(tab);
+		$('resetPrefs').disabled = true;
+		bodyPrefs.scrollTop = 0;
+		bodyPrefs.innerHTML = topics.map(({ page, label, tool }, i) => {
+			if (!label.toLowerCase().includes(term) && !tool?.toLowerCase().includes(term))
+				return '';
+			return `<button class="pref-result" data-result="${i}">${icon(tool || pages[page][0])}<span>${label}</span><small>${pages[page][1]}</small>${icon('expand')}</button>`;
+		}).join('') || '<p class="pref-hint">没有匹配的设置</p>';
+	};
+	query.onkeydown = (e) => {
+		if (e.key === 'Enter' && !e.isComposing)
+			bodyPrefs.querySelector('[data-result]')?.click();
+	};
+	function openResult({ page, color, tool, label, shortcut }) {
+		if (color)
+			role = color;
+		if (label === '左侧工具栏' || label === '顶部工具栏')
+			zone = label === '左侧工具栏' ? 'side' : 'quick';
+		showPage(page);
+		if (tool) {
+			if (!prefs[zone].includes(tool)) {
+				$('toolFilter').value = label;
+				renderList();
+			}
+			$(`tool-${tool}`)?.focus();
+		}
+		else if (shortcut) {
+			const row = [...bodyPrefs.querySelectorAll('kbd')].find(k => k.textContent === shortcut)?.parentElement;
+			row?.classList.add('pref-match');
+			row?.scrollIntoView({ block: 'nearest' });
+		}
+		else {
+			const target = [...bodyPrefs.querySelectorAll('label, [data-role], [data-palette]')].find(el => el.textContent.trim().startsWith(label));
+			(target?.querySelector('input, select') || target || bodyPrefs.querySelector('button,input,select'))?.focus();
+		}
 	}
 	bodyPrefs.addEventListener('change', (e) => {
-		if (e.target.id === 'guideWidth') {
-			prefs.guideWidth = Number(e.target.value);
-			draw();
-		}
-		if (e.target.id === 'dimensionDecimals') {
-			prefs.dimensionDecimals = e.target.value === '' ? null : Number(e.target.value);
-			fullRender();
-		}
-		const snap = e.target.dataset.snap;
-		if (snap)
-			prefs.snap[snap] = e.target.checked;
-		const k = e.target.dataset.view;
-		if (k) {
-			prefs[k] = e.target.checked;
+		const { snap, view: setting, toggle } = e.target.dataset;
+		if (snap || setting) {
+			if (snap)
+				prefs.snap[snap] = e.target.checked;
+			else prefs[setting] = e.target.checked;
 			refreshControls();
 			draw();
 		}
-		const id = e.target.dataset.toggle;
-		if (id) {
+		if (toggle) {
+			const column = e.target.closest('.pref-catalog');
+			const index = [...column.querySelectorAll('[data-toggle]')].indexOf(e.target);
 			if (e.target.checked)
-				prefs[zone].push(id);
-			else prefs[zone] = prefs[zone].filter(x => x !== id);
+				prefs[zone].push(toggle);
+			else prefs[zone] = prefs[zone].filter(id => id !== toggle);
 			refreshControls();
 			renderList();
-			$(`tool-${id}`)?.focus({ preventScroll: true });
+			const inputs = column.querySelectorAll('[data-toggle]');
+			(inputs[Math.min(index, inputs.length - 1)] || $(`tool-${toggle}`))?.focus({ preventScroll: true });
 		}
 	});
 	bodyPrefs.addEventListener('click', (e) => {
 		const el = e.target.closest('button');
 		if (!el)
 			return;
+		if (el.dataset.result != null)
+			return openResult(topics[Number(el.dataset.result)]);
 		if (el.dataset.role) {
 			role = el.dataset.role;
-			buildPrefs();
+			appearance();
 			bodyPrefs.querySelector(`[data-role="${role}"]`)?.focus();
-			return;
 		}
 		if (el.dataset.palette) {
 			prefs.theme = el.dataset.palette;
 			fullRender();
-			buildPrefs();
-			return;
+			appearance();
+			bodyPrefs.querySelector(`[data-palette="${prefs.theme}"]`)?.focus();
+		}
+		if (el.dataset.width) {
+			prefs.guideWidth = Number(el.dataset.width);
+			bodyPrefs.querySelectorAll('[data-width]').forEach(b => press(b, b === el));
+			draw();
 		}
 		if (el.dataset.reorder) {
 			const id = el.dataset.reorder;
-			const at = prefs[zone].indexOf(id);
-			updateOrder(id, at + Number(el.dataset.dir));
-			$(`tool-${id}`)?.focus({ preventScroll: true });
+			updateOrder(id, prefs[zone].indexOf(id) + Number(el.dataset.dir));
+		}
+	});
+	bodyPrefs.addEventListener('keydown', (e) => {
+		const row = e.target.closest('#shownTools [data-row]');
+		if (row && e.altKey && ['ArrowUp', 'ArrowDown'].includes(e.key)) {
+			e.preventDefault();
+			const id = row.dataset.row;
+			updateOrder(id, prefs[zone].indexOf(id) + (e.key === 'ArrowUp' ? -1 : 1));
 		}
 	});
 	bodyPrefs.addEventListener('dragstart', (e) => {
@@ -958,37 +1100,32 @@ export function attachChrome(api) {
 	$('settings').onclick = e => launchPrefs('colors', '', e.currentTarget);
 	$('quickEdit').onclick = e => launchPrefs('tools', 'quick', e.currentTarget);
 	$('sideEdit').onclick = e => launchPrefs('tools', 'side', e.currentTarget);
-	document.querySelectorAll('[data-tab]').forEach(
-		b =>
-			(b.onclick = () => {
-				tab = b.dataset.tab;
-				buildPrefs();
-			}),
-	);
+	modal.querySelectorAll('[data-tab]').forEach((b) => {
+		b.onclick = () => showPage(b.dataset.tab);
+	});
 	$('resetPrefs').onclick = () => {
 		if (tab === 'shortcuts') {
 			prefs.gesturesEnabled = defaults.gesturesEnabled;
 			prefs.gestures = clone(defaultGestures);
 		}
-		if (tab === 'colors')
-			prefs.colors[prefs.theme] = clone(defaultColors[prefs.theme]);
-		if (tab === 'tools') {
-			prefs[zone] = clone(defaults[zone]);
-			if (zone === 'quick') {
-				prefs.bar = defaults.bar;
-			}
-			else {
-				prefs.left = defaults.left;
-				prefs.right = defaults.right;
-				prefs.leftOpen = true;
-				prefs.rightOpen = true;
-			}
+		if (tab === 'colors') {
+			prefs.colors = clone(defaultColors);
+			prefs.theme = defaults.theme;
 		}
-		if (tab === 'view')
+		if (tab === 'tools') {
+			for (const k of ['quick', 'side', 'left', 'right', 'leftOpen', 'rightOpen', 'bar'])
+				prefs[k] = clone(defaults[k]);
+			widerLeft = defaults.left;
+		}
+		if (tab === 'snap') {
 			prefs.snap = clone(defaults.snap);
-		if (tab === 'view') {
 			prefs.guideWidth = defaults.guideWidth;
-			for (const k of ['snapEnabled', 'grid', 'centers', 'dimensions', 'dimensionDecimals']) prefs[k] = defaults[k];
+			prefs.snapEnabled = defaults.snapEnabled;
+		}
+		if (tab === 'view') {
+			pendingUnit = defaults.unit;
+			for (const k of [...Object.keys(displayOptions), 'dimensionDecimals'])
+				prefs[k] = defaults[k];
 		}
 		fullRender();
 		buildPrefs();

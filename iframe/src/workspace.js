@@ -614,6 +614,7 @@ function renderSheetMenu() {
 	const toggle = $('sheetVisibility');
 	toggle.innerHTML = ui.icon(sheetVisible(w.d) ? 'eye' : 'eyeOff');
 	$('sheetPickerName').textContent = sheetName(w.d);
+	$('sheetPicker').title = `切换草图 · ${sheetName(w.d)}`;
 	toggle.title = sheetVisible(w.d) ? '隐藏当前草图' : '显示当前草图';
 	toggle.setAttribute('aria-label', toggle.title);
 	toggle.setAttribute('aria-pressed', String(sheetVisible(w.d)));
@@ -756,6 +757,7 @@ function render() {
 							? `欠定义 · ${w.health.dof} 自由度`
 							: '完全定义');
 	stateBadge.dataset.state = sketchState();
+	stateBadge.title = stateBadge.textContent;
 	$('solverMode').textContent = w.health.backend ?? '';
 	$('solverMode').title = w.health.detail ? `使用补充求解的约束 ${w.health.detail}` : '几何约束求解器';
 	$('solverMode').setAttribute('aria-label', `${$('solverMode').textContent} ${w.health.detail ?? ''}`);
@@ -933,6 +935,7 @@ function sketchState() {
 	return w.health.dof ? 'under' : 'full';
 }
 function checkSketchContours() {
+	w.contourReport = null;
 	const d = canvasSketch(w.d);
 	// Use the same per-layer rules as placement. Open silkscreen strokes cannot close a board.
 	const output = pcbOutputs(d);
@@ -941,6 +944,7 @@ function checkSketchContours() {
 		? `轮廓检查通过：${rings.length} 个闭合轮廓或区域`
 		: '图层检查通过，当前草图没有需要闭合的轮廓';
 	w.geometryIssue = null;
+	w.contourReport = { doc: w.d, count: rings.length };
 	panel();
 	draw();
 	say(message);
@@ -956,8 +960,8 @@ function draw() {
 		if (pointerRaw && !altHeld && ui.prefs.snapEnabled) {
 			if (snappingNow())
 				picked = snap(pointerRaw);
-			else if (w.tool !== 'dim' && !overDimension && ui.prefs.snap.points && pointPickTools.has(w.tool))
-				picked = nearestSketchPoint(d, pointerRaw, 6 / v.s);
+			else if (w.tool !== 'dim' && !overDimension && pointPickTools.has(w.tool))
+				picked = nearestSketchPoint(d, pointerRaw, 6 / v.s, undefined, ui.prefs.snap);
 		}
 		if (!picked?.guides)
 			heldGuides = [];
@@ -1014,8 +1018,8 @@ function draw() {
 			const refs = geometryRefs();
 			const next = pointerRaw ? closestDimensionTarget(d, pointerRaw, refs, v.s) : null;
 			ctx.dimensionHover = next && !ctx.dimensionSources.has(next) ? next : null;
-			if (d.points[ctx.dimensionHover] && ui.prefs.snapEnabled && ui.prefs.snap.points && !altHeld)
-				ctx.snap = nearestSketchPoint(d, pointerRaw, 6 / v.s, id => id === ctx.dimensionHover);
+			if (d.points[ctx.dimensionHover] && ui.prefs.snapEnabled && !altHeld)
+				ctx.snap = nearestSketchPoint(d, pointerRaw, 6 / v.s, id => id === ctx.dimensionHover, ui.prefs.snap);
 			const types = dimensionTypes(d, refs);
 			if (types.length && !next) {
 				ctx.tempDim = makeDimension(

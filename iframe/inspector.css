@@ -1,0 +1,103 @@
+/* Keep the tab strip fixed while each page retains its own scroll position. */
+#inspector{container:inspector / inline-size;--gutter:16px;--label:34%;font-size:13px}
+#inspector .pane-title{flex:0 0 44px;height:44px;padding:0 9px 0 var(--gutter);gap:4px}
+#inspectorTitle[hidden],#detail [hidden]{display:none}
+#inspector .inspector-tabs{display:flex;gap:18px;align-items:center}
+#inspector .inspector-tabs button{height:44px;padding:0 2px;font-size:14px;font-weight:500;color:var(--muted);border:0;border-bottom:2px solid transparent;border-radius:0;background:transparent}
+#inspector .inspector-tabs button:hover{color:var(--ink)}
+#inspector .inspector-tabs button[aria-selected=true]{color:var(--sel);font-weight:600;border-color:currentColor}
+#inspector #hideRight{flex:none;color:var(--muted)}
+#inspector #detail{overflow:hidden;padding:0;min-height:0;flex:1}
+#detail .inspector-panel{height:100%;overflow:auto;scrollbar-width:thin;scrollbar-color:var(--line) transparent;overflow-wrap:anywhere;overscroll-behavior:contain}
+#detail .ico{width:17px;height:17px}
+#detail .inspector-object{display:flex;align-items:center;gap:8px;padding:15px var(--gutter) 12px;min-width:0;border-bottom:1px solid var(--line)}
+#detail .inspector-object>.ico{color:var(--sel);width:18px;height:18px}
+#detail .inspector-object-title{font-size:16px;font-weight:600;line-height:24px;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#detail .inspector-object small{margin-left:auto;max-width:45%;color:var(--muted);font-size:12px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+#detail .inspector-object:has(+.inspector-layer){border-bottom:0;padding-bottom:0}
+#detail .inspector-layer{padding:3px var(--gutter) 12px;border-bottom:1px solid var(--line)}
+#detail .inspector-layer .field{margin:5px 0 0}
+#detail .inspector-layer .field select{grid-column:2;grid-row:1;background-color:transparent;padding-inline:27px 4px}
+#detail .inspector-layer .layer-symbol{grid-column:2;grid-row:1;margin-left:5px;color:var(--ink);z-index:1;pointer-events:none}
+#detail .inspector-empty{padding:16px var(--gutter)}
+#detail .section{padding:0 var(--gutter);border-bottom:1px solid var(--line)}
+#detail .section:last-child{border-bottom:0}
+#detail .section>summary{display:flex;justify-content:space-between;gap:6px;min-height:44px;padding:13px 0 11px;font-size:14px;line-height:20px;font-weight:600;color:var(--ink)}
+#detail .section>summary::before{display:none}
+#detail .section>summary::after{content:"";flex:none;width:6px;height:6px;margin:0 5px 0 0;transform:rotate(-45deg);border-right:1.5px solid var(--muted);border-bottom:1.5px solid var(--muted)}
+#detail .section[open]>summary::after{transform:translateY(-2px) rotate(45deg);opacity:.7}
+#detail .section>summary:hover{color:var(--sel)}
+#detail .section-body{padding-bottom:14px}
+#detail .section-body>:first-child{margin-top:0}
+#detail .section-body>:last-child{margin-bottom:0}
+#detail .section-text,#detail .short{font-size:12px;line-height:1.6;color:var(--muted);white-space:normal}
+#detail .inspector-result{display:flex;align-items:center;gap:7px;line-height:24px;font-size:13px}
+#detail .inspector-result .ico{color:var(--muted)}
+#detail .inspector-warning{color:var(--error)}
+
+/* The suffix is a sibling of the text box. Changing units never writes to its value. */
+#detail .field{display:grid;grid-template-columns:minmax(0,var(--label)) minmax(0,1fr);align-items:center;gap:4px;margin:8px 0;font-size:13px;color:var(--muted);line-height:1.4}
+#detail .field>span:first-child{min-width:0;padding-right:3px}
+#detail .inspector-value,#detail .field select,#detail .field textarea{min-width:0;width:100%;border:1px solid transparent;border-radius:4px;color:var(--ink);background:var(--quiet);font-size:13px}
+#detail .inspector-value{display:flex;align-items:center;min-height:32px;gap:5px}
+#detail .inspector-value.mono{font-size:14px;font-family:"Cascadia Mono",Consolas,"Microsoft YaHei UI",monospace;font-variant-numeric:tabular-nums}
+#detail .inspector-value input{min-width:0;flex:1 1 0;height:30px;color:inherit;background:none;font:inherit;border:0;outline:0;padding:0 8px}
+#detail .inspector-value input:has(+small:not([hidden])){padding-right:0}
+#detail .field-unit{flex:none;padding-right:8px;color:var(--muted);font:12px "Segoe UI","Microsoft YaHei UI",sans-serif;line-height:1;pointer-events:none}
+#detail .field select{height:32px;padding:0 6px;text-overflow:ellipsis}
+#detail .field select option{color:var(--ink);background:var(--shell)}
+#detail .field.text-area{display:flex;align-items:stretch;flex-direction:column;gap:6px}
+#detail .field textarea{padding:6px 8px;resize:vertical;min-height:56px;font:inherit;line-height:1.55}
+#detail .inspector-value:hover,#detail .field select:hover,#detail .field textarea:hover{border-color:var(--line)}
+#detail .inspector-value:focus-within,#detail .field select:focus,#detail .field textarea:focus{border-color:var(--sel);background:var(--shell);outline:none}
+#detail .checkline{display:flex;align-items:center;gap:7px;min-height:28px;margin:3px 0;font-size:13px;cursor:pointer;color:var(--ink)}
+#detail .checkline input{flex:none;margin:0;accent-color:var(--sel)}
+#detail .buttons{display:flex;align-items:center;flex-wrap:wrap;gap:5px;margin:9px 0}
+#detail .inspector-panel>.buttons{padding:10px var(--gutter);margin:0;border-bottom:1px solid var(--line)}
+#detail .inspector-panel>.buttons:last-child{position:sticky;bottom:0;z-index:1;background:var(--shell);border-top:1px solid var(--line);border-bottom:0}
+#detail .standard,#detail .confirm{min-height:30px;max-width:100%;padding:4px 8px;gap:5px;font-size:13px;border:0;white-space:normal}
+#detail .standard{background:var(--quiet);color:var(--ink)}
+#detail .standard:hover:not(:disabled){background:var(--hover);color:var(--sel)}
+#detail .confirm{font-weight:600;background:var(--active);color:var(--sel)}
+#detail .confirm:hover:not(:disabled){background:color-mix(in srgb,var(--sel) 19%,var(--shell))}
+#detail [data-act=delete],#detail [data-act=deletePicture]{color:var(--error)}
+#detail [data-act=checkContours]{justify-content:flex-start;text-align:left;background:none;padding-inline:0;gap:8px}
+#detail .chip{border:0;background:var(--quiet)}
+#detail .chip-remove{border:0}
+
+/* Tree actions keep their place in the tab order when not hovered. */
+#detail .item{display:flex;align-items:center;gap:2px;min-height:33px;margin:0}
+#detail .item>button:first-child{display:flex;align-items:center;justify-content:flex-start;gap:8px;min-width:0;min-height:32px;padding:4px 3px;border:0;background:transparent}
+#detail .item>button:first-child:hover{background:var(--hover)}
+#detail .item>button:first-child[aria-pressed=true]{background:var(--active);color:var(--sel)}
+#detail .item>button:first-child>.ico{color:var(--muted)}
+#detail .item>button:first-child[aria-pressed=true]>.ico{color:inherit}
+#detail .item>button:first-child>span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
+#detail .item>button:first-child>small{margin-left:auto;max-width:58%;min-width:0;overflow:hidden;text-overflow:ellipsis;font:12px "Cascadia Mono",Consolas,"Microsoft YaHei UI",monospace;color:var(--muted)}
+#detail .item .short{flex:none}
+#detail button.rem{flex:0 0 24px;height:26px;min-height:0;opacity:0;pointer-events:none;margin:0;padding:0;color:var(--muted);background:transparent}
+#detail .item:hover>.rem,#detail .item:focus-within>.rem,#detail .inspector-object:hover>.rem,#detail .inspector-object:focus-within>.rem,#detail .rem[data-act^="forget-"]{opacity:1;pointer-events:auto}
+#detail button.rem:hover:not(:disabled){color:var(--error);background:var(--hover)}
+#detail button.rem .ico{width:15px;height:15px}
+#detail .item>button.has-error,#detail .item>button.has-error>*{color:var(--error)}
+#inspectorEntities .item>button:first-child{min-height:35px;gap:10px}
+@media(hover:none){#detail button.rem{opacity:1;pointer-events:auto}}
+@container inspector (max-width:235px){
+	#inspector .pane-title,#detail{--gutter:11px;--label:36%}
+	#inspector .inspector-tabs{gap:12px}
+	#detail .inspector-object{gap:5px}
+	#detail .field-unit{padding-right:5px}
+	#detail .inspector-value input{padding-inline:6px}
+	#detail .buttons{gap:4px}
+	#detail .standard,#detail .confirm{padding-inline:6px}
+}
+@container inspector (max-width:195px){
+	#inspector .pane-title,#detail{--gutter:8px}
+	#inspector .inspector-tabs{gap:8px}
+	#detail .field{grid-template-columns:minmax(0,1fr);gap:3px}
+	#detail .inspector-layer .field select,#detail .inspector-layer .layer-symbol{grid-column:1;grid-row:2}
+	#detail .inspector-object small{display:none}
+	#detail .inspector-object button.rem{margin-left:auto}
+	#detail .item>button:first-child{gap:4px}
+	#detail .item>button:first-child>small{max-width:52%}
+}

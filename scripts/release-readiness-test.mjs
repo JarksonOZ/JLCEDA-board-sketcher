@@ -25,9 +25,14 @@ assert.ok(readme.includes(fileName));
 assert.ok(!readme.includes(`v${version}_marketplace.eext`));
 assert.ok(readFileSync(path.join(root, 'CHANGELOG.md'), 'utf8').includes(`## ${version} ·`));
 const archive = await JSZip.loadAsync(readFileSync(path.join(root, 'build/dist', fileName)), { checkCRC32: true });
-for (const file of ['extension.json', 'README.md', 'CHANGELOG.md', 'LICENSE', 'THIRD_PARTY_NOTICES.md', 'iframe/index.html', 'iframe/expanded.html', 'iframe/app.js', 'iframe/style.css', 'iframe/vendor/planegcs.wasm', 'iframe/vendor/planegcs-license.txt']) {
+for (const file of ['extension.json', 'README.md', 'CHANGELOG.md', 'LICENSE', 'THIRD_PARTY_NOTICES.md', 'iframe/index.html', 'iframe/expanded.html', 'iframe/app.js', 'iframe/style.css', 'iframe/inspector.css', 'iframe/settings.css', 'iframe/vendor/planegcs.wasm', 'iframe/vendor/planegcs-license.txt']) {
 	assert.deepEqual(await archive.file(file).async('nodebuffer'), readFileSync(path.join(root, file)), file);
 }
+const index = await archive.file('iframe/index.html').async('string');
+const expanded = await archive.file('iframe/expanded.html').async('string');
+assert.equal(expanded.replace(' data-expanded="true"', ''), index, 'fullscreen must use the same workspace');
+for (const file of ['style.css', 'inspector.css', 'settings.css'])
+	assert.ok(index.includes(`href="/iframe/${file}"`));
 assert.ok(!Object.keys(archive.files).some(k => /^(?:docs\/plans|node_modules|\.git|\.vscode|scripts|iframe\/src)\//.test(k)));
 const logo = await archive.file(manifest.images.logo.replace(/^\.\//, '')).async('nodebuffer');
 assert.ok(logo.length <= 5 * 1024 ** 2);

@@ -38,18 +38,29 @@ export function setSectionOpen(key, open) {
 	else
 		collapsedSections.add(key);
 }
-function field(k, title, val) {
-	return `<label class="field"><span>${title}</span><input data-field="${k}" value="${esc(val)}" autocomplete="off"></label>`;
+function glyph(key) {
+	const id = { arcslot: 'slot', ellipseArc: 'ellipse', equalRadius: 'equal', centerPair: 'symmetric', equalArcLength: 'equal', pathTangent: 'tangent' }[key] || key;
+	return `<svg class="ico" aria-hidden="true" viewBox="0 0 24 24"><use href="#i-${esc(id)}"/></svg>`;
+}
+const fieldUnit = (type, unit) => type === 'angle' ? '°' : ['length', 'inner'].includes(type) ? unit : '';
+function field(k, title, val, unit = '') {
+	const suffix = unit || title.match(/ (°|%|1\/mm)$/)?.[1] || '';
+	const label = title.replace(/ (?:°|%|1\/mm)$/, '');
+	const plain = ['groupName', 'formulaX', 'formulaY', 'domainStart', 'domainEnd', 'skip'].includes(k);
+	return `<label class="field"><span>${esc(label)}</span><span class="inspector-value${plain ? '' : ' mono'}"><input data-field="${esc(k)}" value="${esc(val)}" autocomplete="off" spellcheck="false">${suffix ? `<small class="field-unit">${esc(suffix)}</small>` : ''}</span></label>`;
 }
 function choice(k, title, options, val) {
-	return `<label class="field"><span>${title}</span><select data-field="${k}">${options.map(([id, name]) => `<option value="${esc(id)}" ${String(id) === String(val) ? 'selected' : ''}>${esc(name)}</option>`).join('')}</select></label>`;
+	const layersIcon = k === 'entityLayer'
+		? '<svg class="ico layer-symbol" aria-hidden="true" viewBox="0 0 24 24"><path d="m2 8 10-5 10 5-10 5zM2 12l10 5 10-5M2 16l10 5 10-5"/></svg>'
+		: '';
+	return `<label class="field"><span>${title}</span>${layersIcon}<select data-field="${k}">${options.map(([id, name]) => `<option value="${esc(id)}" ${String(id) === String(val) ? 'selected' : ''}>${esc(name)}</option>`).join('')}</select></label>`;
 }
 function check(k, title, v) {
 	return `<label class="checkline"><input type="checkbox" data-field="${k}" ${v ? 'checked' : ''}>${title}</label>`;
 }
 function btn(id, name, primary = false) {
-	const glyph = id.startsWith('rel-') ? `<svg class="ico" aria-hidden="true"><use href="#i-${id.slice(4)}"/></svg>` : '';
-	return `<button type="button" data-act="${id}" class="${primary ? 'confirm' : 'standard'}">${glyph}${name}</button>`;
+	const symbol = id.startsWith('rel-') ? id.slice(4) : { smart: 'dim', toggleConstruction: 'constructionToggle', checkContours: 'fit' }[id];
+	return `<button type="button" data-act="${esc(id)}" class="${primary ? 'confirm' : 'standard'}">${symbol ? glyph(symbol) : ''}${name}</button>`;
 }
 const buttons = (...items) => `<div class="buttons">${items.join('')}</div>`;
 const splineDegrees = [['0', 'Bézier'], ['3', '3 阶 B 样条'], ['5', '5 阶 B 样条'], ['7', '7 阶 B 样条']];
@@ -69,7 +80,7 @@ function textControls(d, values, editing, w) {
 	const key = id => editing ? `edit${id[0].toUpperCase()}${id.slice(1)}` : id;
 	const f = (id, title) => field(key(id), title, values.entered?.[id]
 		? values[id]
-		: displayParameter(values[id], values.textUnit, textParameterType(id), w.dimensionDecimals));
+		: displayParameter(values[id], values.textUnit, textParameterType(id), w.dimensionDecimals), fieldUnit(textParameterType(id), values.textUnit));
 	const c = (id, title) => check(key(id), title, values[id]);
 	const options = (id, title, list) => choice(key(id), title, list, values[id]);
 	const textarea = (id, title, rows) => `<label class="field text-area"><span>${title}</span><textarea rows="${rows}" data-field="${key(id)}" spellcheck="false">${esc(values[id])}</textarea></label>`;
@@ -142,7 +153,7 @@ function name(d, id) {
 	if (id === 'O')
 		return '原点';
 	const e = d.entities[id] || d.patterns.find(k => k.id === id);
-	const c = d.constraints.find(k => k.id === id);
+	const c = !e && !d.points[id] && d.constraints.find(k => k.id === id);
 	return (
 		`${(e
 			? shapes[e.kind]
@@ -157,12 +168,133 @@ function name(d, id) {
 }
 const relationTools = ['relations', 'hv', ...Object.keys(relationNames)];
 const fieldLengths = new Set(['x', 'y', 'cx', 'cy', 'pitch', 'pitch2', 'length', 'second', 'dx', 'dy', 'pictureWidth']);
+const panels = new WeakMap();
+function inspectorPanels(root) {
+	if (panels.has(root))
+		return panels.get(root);
+	const title = root.parentElement.querySelector('#inspectorTitle');
+	title.hidden = true;
+	const tabs = document.createElement('div');
+	tabs.className = 'inspector-tabs';
+	tabs.setAttribute('role', 'tablist');
+	tabs.setAttribute('aria-label', '草图面板');
+	title.before(tabs);
+	const state = { active: 0, next: null };
+	const pages = ['Properties', 'Entities'].map((name, i) => {
+		const button = document.createElement('button');
+		button.type = 'button';
+		button.id = `inspector${name}Tab`;
+		button.setAttribute('role', 'tab');
+		button.textContent = i ? '草图实体' : '属性';
+		const page = document.createElement('div');
+		page.id = `inspector${name}`;
+		page.className = 'inspector-panel';
+		page.setAttribute('role', 'tabpanel');
+		page.setAttribute('aria-labelledby', button.id);
+		button.setAttribute('aria-controls', page.id);
+		tabs.append(button);
+		root.append(page);
+		button.addEventListener('click', () => activate(i));
+		return { button, page };
+	});
+	function activate(index) {
+		state.active = index;
+		pages.forEach(({ page, button }, i) => {
+			page.hidden = i !== index;
+			button.setAttribute('aria-selected', String(i === index));
+			button.tabIndex = i === index ? 0 : -1;
+		});
+	}
+	tabs.addEventListener('keydown', (event) => {
+		const key = event.key;
+		if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(key))
+			return;
+		event.preventDefault();
+		const next = key === 'Home' ? 0 : key === 'End' ? 1 : 1 - state.active;
+		activate(next);
+		pages[next].button.focus();
+	});
+	const [props, tree] = pages.map(item => item.page);
+	tree.addEventListener('click', (event) => {
+		const button = event.target.closest('[data-act]');
+		if (!button)
+			return;
+		const action = button.dataset.act;
+		const stay = action.startsWith('drop-') || (action.startsWith('pick-') && (event.ctrlKey || event.metaKey));
+		state.next = Number(stay);
+		if (stay && !event.detail) {
+			const buttons = [...tree.querySelectorAll('[data-act^="pick-"]')];
+			state.focusRow = buttons.indexOf(button.parentElement.querySelector('[data-act^="pick-"]'));
+		}
+	});
+	// Keep the user's text untouched. When they enter a unit of their own,
+	// omit the display suffix until the value is converted and redisplayed.
+	function syncUnits() {
+		for (const unit of props.querySelectorAll('.field-unit')) {
+			const value = unit.previousElementSibling.value;
+			unit.hidden = /[\d.]\s*(?:mm|mil|dm|inch|in|deg|rad|[m°%])\s*$/i.test(value);
+		}
+	}
+	root.addEventListener('input', syncUnits);
+	const panel = (w, properties, entities) => {
+		const context = [sheetId(w.d), w.tool, w.variant, w.picks.length, ...w.sel].join('/');
+		const changed = state.context !== context || state.fields !== w.f;
+		const next = state.next ?? (changed ? 0 : state.active);
+		state.next = null;
+		state.context = context;
+		state.fields = w.f;
+		props.innerHTML = properties;
+		if (changed)
+			props.scrollTop = 0;
+		if (state.tree !== entities) {
+			tree.innerHTML = entities;
+			state.tree = entities;
+		}
+		activate(next);
+		if (state.focusRow != null && next === 1) {
+			const buttons = tree.querySelectorAll('[data-act^="pick-"]');
+			(buttons[Math.min(state.focusRow, buttons.length - 1)] || pages[1].button).focus();
+		}
+		state.focusRow = null;
+		syncUnits();
+	};
+	panels.set(root, panel);
+	return panel;
+}
+function heading(icon, title, caption, clear = '') {
+	return `<div class="inspector-object">${glyph(icon)}<strong class="inspector-object-title" title="${esc(title)}">${esc(title)}</strong><small title="${esc(caption)}">${esc(caption)}</small>${clear ? `<button type="button" class="rem" data-act="unpick-${esc(clear)}" aria-label="从选择中移除${esc(title)}" title="取消选择">${glyph('close')}</button>` : ''}</div>`;
+}
+function listItem(id, text, icon, meta = '', pressed = null) {
+	const label = esc(text);
+	const full = esc([text, meta].filter(Boolean).join(' '));
+	return `<div class="item"><button type="button" class="standard" data-act="pick-${esc(id)}" title="${full}"${pressed === null ? '' : ` aria-pressed="${pressed}"`}>${glyph(icon)}<span>${label}</span>${meta ? `<small>${esc(meta)}</small>` : ''}</button><button type="button" class="standard rem" data-act="drop-${esc(id)}" aria-label="删除${label}" title="删除${label}">${glyph('close')}</button></div>`;
+}
+function entityTree(d, selected) {
+	const entities = Object.values(d.entities);
+	const groups = new Map();
+	for (const e of entities) {
+		const layer = e.construction ? '构造几何' : layers[e.layer || 'board'] || '其他';
+		if (!groups.has(layer))
+			groups.set(layer, []);
+		groups.get(layer).push(listItem(e.id, name(d, e.id), e.kind, '', selected.has(e.id)));
+	}
+	let tree = heading('board', sheetName(d), `${entities.length} 个实体`);
+	if (!entities.length)
+		tree += '<div class="section-text inspector-empty">选择绘制工具开始草图</div>';
+	for (const [layer, rows] of groups)
+		tree += section(layer, rows.join(''));
+	if (d.patterns.length)
+		tree += section('阵列与偏移', d.patterns.map(k => listItem(k.id, name(d, k.id), k.kind, '', selected.has(k.id))).join(''));
+	if (selected.size > 1)
+		tree += buttons(btn('delete', '删除所选'));
+	return tree;
+}
 function renderPanel(root, w) {
 	const { d, tool, sel, f, variant, picks } = w;
 	const fmt = v => parameterDisplay(v, d.unit, 'length', w.dimensionDecimals);
-	const fieldF = (k, title) => field(k, title, f.entered[k]
+	const fieldF = (k, title, type = title.endsWith('°') ? 'angle' : fieldLengths.has(k) ? 'length' : null) => field(k, title, f.entered[k]
 		? f[k]
-		: displayParameter(f[k], d.unit, title.endsWith('°') ? 'angle' : fieldLengths.has(k) ? 'length' : null, w.dimensionDecimals));
+		: displayParameter(f[k], d.unit, type, w.dimensionDecimals), fieldUnit(type, d.unit));
 	const checkF = (k, title) => check(k, title, f[k]);
 	const chooseF = (k, title, opts) => choice(k, title, opts, f[k]);
 	const ids = sel.filter(id => d.entities[id] || d.points[id]);
@@ -187,9 +319,15 @@ function renderPanel(root, w) {
 	const relationSection = rels.length
 		? section('添加关系', buttons(...rels.map(o => btn(`rel-${o.type}`, relationNames[o.type]))))
 		: '';
-	const listItem = (id, text, pressed = null) =>
-		`<div class="item"><button class="standard" data-act="pick-${id}"${pressed === null ? '' : ` aria-pressed="${pressed}"`}>${esc(text)}</button><button class="standard rem" data-act="drop-${id}" aria-label="删除${esc(text)}" title="删除">×</button></div>`;
-	let s = '';
+	const selected = new Set(sel);
+	const current = sel.length === 1 && d.constraints.find(c => c.id === sel[0]);
+	const icon = e?.kind || k?.kind || (current ? (current.dimension ? 'dim' : current.type) : 'point');
+	let s = tool !== 'select'
+		? heading(tool, w.cmds[tool].name, sheetName(d))
+		: sel.length === 1
+			? heading(icon, name(d, sel[0]), sheetName(d), sel[0])
+			: sel.length ? heading('select', '所选对象', `${sel.length} 项`) : heading('board', sheetName(d), `${Object.keys(d.entities).length} 个实体`);
+	let extra = '';
 	const partial = w.health?.partiallyRedundant || [];
 	const redundant = (w.health?.redundant || []).filter(id => !partial.includes(id));
 	if (redundant.length || partial.length) {
@@ -237,7 +375,7 @@ function renderPanel(root, w) {
 		if (numericFamilies.includes(tool)) {
 			const prescribed = numericDrawingFields(tool, variant, picks, f);
 			s += section('参数绘制', prescribed.map(spec =>
-				field(numericFieldKey(tool, spec.key), spec.label, numericFieldValue(spec, f, d.unit, w.dimensionDecimals))).join('')
+				field(numericFieldKey(tool, spec.key), spec.label, numericFieldValue(spec, f, d.unit, w.dimensionDecimals), fieldUnit(spec.type, d.unit))).join('')
 			+ buttons(btn(tool === 'ellipse' ? 'exactEllipse' : 'drawNumeric', '按参数绘制', true)));
 		}
 		if (['arc', 'ellipse', 'slot'].includes(tool))
@@ -395,7 +533,7 @@ function renderPanel(root, w) {
 				choice('dimType', '类型', [['', '随落点判断'], ...types.map(t => [t, dimNames[t]])], f.dimType)
 				+ (radialStyles[type] ? choice('radialStyle', '标注样式', radialStyles[type], f.radialStyle) : '')
 				+ checkF('reference', '参考尺寸')
-				+ fieldF('dimValue', radians(type) ? '角度 °' : '数值')
+				+ fieldF('dimValue', radians(type) ? '角度 °' : '数值', radians(type) ? 'angle' : type === 'conicRho' ? null : 'length')
 				+ buttons(btn('apply', '放置尺寸', true)),
 			);
 		}
@@ -423,12 +561,13 @@ function renderPanel(root, w) {
 				dimNames[dim.type],
 				field(
 					'editDim',
-					dimensionUnit(d, dim) ? `数值 (${dimensionUnit(d, dim)})` : '数值',
+					'数值',
 					dim.expression
 						? `=${dim.expression}`
 						: w.dimensionDecimals == null
 							? dimensionInputValue(d, dim)
 							: fixedSketchDecimal(Number(dimensionInputValue(d, dim)), w.dimensionDecimals),
+					dimensionUnit(d, dim),
 				)
 				+ (radialStyles[dim.type] ? choice('editRadialStyle', '标注样式', radialStyles[dim.type], dim.radialStyle || '') : '')
 				+ check('editRef', '参考尺寸', dim.reference)
@@ -443,7 +582,8 @@ function renderPanel(root, w) {
 			);
 		}
 		else if (ids.length) {
-			s += section('所选对象', chips);
+			if (sel.length > 1)
+				s += section('选择对象', chips);
 			if (link) {
 				const source = sheets(d).find(sheet => sheetId(sheet) === link.sketchReference.sheet);
 				const caption = link.broken ? '源几何已失效，保留最近一次的形状。' : `引用 ${source ? sheetName(source) : '其他草图'}`;
@@ -454,7 +594,7 @@ function renderPanel(root, w) {
 				const keys = Object.entries(layers).filter(([key]) => !objects.some(o => o.kind === 'text') || textLayer(key));
 				const current = objects[0].layer || 'board';
 				const mixed = objects.some(o => (o.layer || 'board') !== current);
-				s += section('PCB 图层', choice('entityLayer', '输出层', mixed ? [['', '多个图层'], ...keys] : keys, mixed ? '' : current));
+				s += `<div class="inspector-layer">${choice('entityLayer', '输出层', mixed ? [['', '多个图层'], ...keys] : keys, mixed ? '' : current)}</div>`;
 			}
 			if (e?.kind === 'text') {
 				s += textControls(d, w.textEditing?.id === e.id ? w.textEditing.fields : textEditorFields(d, e), true, w);
@@ -466,13 +606,13 @@ function renderPanel(root, w) {
 			if (onlyPoint) {
 				s += section(
 					'位置',
-					field('pointX', 'X', fmt(onlyPoint.x))
-					+ field('pointY', 'Y', fmt(onlyPoint.y))
+					field('pointX', 'X', fmt(onlyPoint.x), d.unit)
+					+ field('pointY', 'Y', fmt(onlyPoint.y), d.unit)
 					+ (ids[0] !== 'O' ? buttons(btn('applyPoint', '更新位置')) : ''),
 				);
 			}
 			if (e && combKinds.includes(e.kind)) {
-				s += section('曲率梳', buttons(btn('toggleComb', e.comb ? '隐藏曲率梳' : '显示曲率梳'))
+				extra += section('曲率梳', buttons(btn('toggleComb', e.comb ? '隐藏曲率梳' : '显示曲率梳'))
 				+ (e.comb
 					? field('combScale', '比例', e.comb.scale) + field('combDensity', '密度', e.comb.density)
 					+ buttons(btn('applyComb', '更新曲率梳'))
@@ -502,17 +642,19 @@ function renderPanel(root, w) {
 				s += section('几何来源', `<div class="section-text">PCB 图元 ${esc(e.source)} · 独立副本</div>`);
 			const parameters = e && geometryParameters(d, e);
 			if (parameters && !link) {
-				s += section(parameters.title, parameters.fields.map(({ key, label, value, type }) => field(
+				const circle = e.kind === 'circle';
+				const fields = circle ? [...parameters.fields].sort((a, b) => Number(a.key === 'radius') - Number(b.key === 'radius')) : parameters.fields;
+				s += section(circle ? '几何参数' : parameters.title, fields.map(({ key, label, value, type }) => field(
 					e.kind === 'circle' && key === 'radius' ? 'radius' : `geom-${key}`,
 					label,
 					parameterDisplay(value, d.unit, type, w.dimensionDecimals),
+					fieldUnit(type, d.unit),
 				)).join('')
 				+ (parameters.summary ? `<p class="section-text">${esc(parameters.summary)}</p>` : '')
 				+ buttons(btn(e.kind === 'circle' ? 'applyRadius' : 'applyGeometry', '更新参数', true)));
 			}
-			s
-				+= buttons(btn('smart', '智能尺寸'), btn('toggleConstruction', '构造 / 轮廓'), btn('delete', '删除'))
-					+ relationSection;
+			extra = buttons(btn('smart', '智能尺寸'), btn('toggleConstruction', '构造 / 轮廓'), btn('delete', '删除'))
+				+ relationSection + extra;
 		}
 	}
 	else if (tool === 'dynamicMirror') {
@@ -565,30 +707,28 @@ function renderPanel(root, w) {
 		s += section('剪裁选项', checkF('protectConstruction', '保留现有构造线') + checkF('keepAsConstruction', '剪掉的部分转为构造线'));
 	if (w.issue && tool === 'dim' && !f.reference)
 		s += section('尺寸冲突', buttons(btn('makeReference', '改为参考尺寸')));
+	const selectedRefs = new Set([...selected, ...(e?.p || [])]);
 	const relevant = d.constraints.filter(
 		c =>
 			!c.internal
-			&& (sel.includes(c.id)
-				|| c.refs.some(id => sel.includes(id))
+			&& (selected.has(c.id)
+				|| c.refs.some(id => selectedRefs.has(id))
 				|| (!sel.length && ['select', 'relations'].includes(tool))),
 	);
 	if (relevant.length) {
+		const centers = new Map(Object.values(d.entities)
+			.filter(e => ['circle', 'arc', 'ellipse', 'ellipseArc'].includes(e.kind))
+			.map(e => [e.p[0], e.id]));
 		s += section(
 			'尺寸与关系',
-			relevant
-				.map(c =>
-					listItem(
-						c.id,
-						(dimNames[c.type] || relationNames[c.type] || '中心关系')
-						+ (c.dimension ? `  ${dimText(d, c, w.dimensionDecimals)}` : '')
-						+ (c.dangling ? ' · 引用失效' : partial.includes(c.id) ? ' · 部分冗余' : redundant.includes(c.id) ? ' · 冗余' : ''),
-					),
-				)
-				.join(''),
+			relevant.map((c) => {
+				const status = c.dangling ? ' · 引用失效' : partial.includes(c.id) ? ' · 部分冗余' : redundant.includes(c.id) ? ' · 冗余' : '';
+				const refs = c.refs.filter(id => !selectedRefs.has(id));
+				const value = c.dimension ? dimText(d, c, w.dimensionDecimals) : refs.map(id => name(d, centers.get(id) || id)).join('、');
+				return listItem(c.id, (dimNames[c.type] || relationNames[c.type] || '中心关系') + status, c.dimension ? 'dim' : c.type, value);
+			}).join(''),
 		);
 	}
-	if (tool === 'select' && d.patterns.length && !k)
-		s += section('阵列与偏移', d.patterns.map(k => listItem(k.id, name(d, k.id))).join(''));
 	if (tool === 'select' && d.groups?.length) {
 		const found = d.groups.some(g => g.seeds.some(id => sel.includes(id)));
 		s += section('草图块与路径', d.groups.map(g => buttons(btn(`group-${g.id}`, esc(g.name)))).join('')
@@ -601,17 +741,19 @@ function renderPanel(root, w) {
 	}
 	if (tool === 'select') {
 		const entities = Object.values(d.entities);
-		if (entities.length)
-			s += section('草图检查', buttons(btn('checkContours', '检查轮廓是否闭合')));
-		s += section(
-			'草图实体',
-			entities.length
-				? entities.map(e => listItem(e.id, name(d, e.id), sel.includes(e.id))).join('')
-				+ (sel.length > 1 ? buttons(btn('delete', '删除所选')) : '')
-				: '<div class="section-text">选择绘制工具开始草图</div>',
-		);
+		if (entities.length) {
+			const count = w.contourReport?.doc === d && !w.geometryIssue ? w.contourReport.count : null;
+			const message = count === null ? '' : count ? `${count} 个闭合轮廓或区域` : '无需闭合的图层';
+			const result = w.geometryIssue
+				? '<div class="inspector-result inspector-warning">轮廓存在问题</div>'
+				: message ? `<div class="inspector-result">${glyph('check')}${message}</div>` : '';
+			s += section('草图检查', result + buttons(btn('checkContours', '检查轮廓是否闭合')));
+		}
+		else {
+			s += '<div class="section-text inspector-empty">选择绘制工具开始草图</div>';
+		}
 	}
-	root.innerHTML = s;
+	inspectorPanels(root)(w, s + extra, entityTree(d, selected));
 }
 
 export { name, relationTools, renderPanel };
