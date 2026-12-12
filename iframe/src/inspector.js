@@ -59,7 +59,7 @@ function check(k, title, v) {
 	return `<label class="checkline"><input type="checkbox" data-field="${k}" ${v ? 'checked' : ''}>${title}</label>`;
 }
 function btn(id, name, primary = false) {
-	const symbol = id.startsWith('rel-') ? id.slice(4) : { smart: 'dim', toggleConstruction: 'constructionToggle', checkContours: 'fit' }[id];
+	const symbol = id.startsWith('rel-') ? id.slice(4) : { smart: 'dim', toggleConstruction: 'constructionToggle', checkContours: 'fit', fullyDefine: 'fullyDefine' }[id];
 	return `<button type="button" data-act="${esc(id)}" class="${primary ? 'confirm' : 'standard'}">${symbol ? glyph(symbol) : ''}${name}</button>`;
 }
 const buttons = (...items) => `<div class="buttons">${items.join('')}</div>`;
@@ -165,6 +165,55 @@ function name(d, id) {
 		} ${
 			id.slice(1)}`
 	);
+}
+const pointRoles = {
+	arc: ['圆心', '起点', '终点'],
+	circle: ['圆心'],
+	arcslot: ['圆心', '起点', '终点'],
+	line: ['起点', '终点'],
+};
+function refName(d, id) {
+	if (id !== 'O' && d.points[id]) {
+		const owner = Object.values(d.entities).find(e => pointRoles[e.kind] && e.p.includes(id));
+		if (owner)
+			return `${name(d, owner.id)} ${pointRoles[owner.kind][owner.p.indexOf(id)]}`;
+	}
+	return name(d, id);
+}
+export function relationLabel(d, id) {
+	const c = d.constraints.find(item => item.id === id);
+	return c ? `${name(d, id)} · ${c.refs.map(ref => refName(d, ref)).join('、')}` : name(d, id);
+}
+function mobilityPanel(w) {
+	const { d, mobility, motionOpen, sel } = w;
+	const e = d.entities[sel[0]];
+	const summary = mobility ? (mobility.dof ? `所选 · ${mobility.dof} 自由度` : '所选 · 完全定义') : '草图自由度';
+	let body = '';
+	if (motionOpen && mobility) {
+		const rows = mobility.points.map(({ id, dof, direction }, i) => {
+			const role = pointRoles[e?.kind]?.[i] || name(d, id);
+			const state = !dof
+				? '已定位'
+				: dof === 2
+					? '平面内可动'
+					: Math.abs(direction.x) < 1e-6 ? '竖直可动' : Math.abs(direction.y) < 1e-6 ? '水平可动' : '沿箭头可动';
+			const fix = d.constraints.find(c => c.type === 'fix' && !c.internal && !c.sketchReference && c.refs[0] === id);
+			const action = fix ? btn(`unlock-${fix.id}`, '解除固定') : dof ? btn(`lockPoint-${id}`, '固定') : '';
+			return `<div class="motion-point"><button data-act="pick-${esc(id)}" title="选中${esc(role)}">${esc(role)}</button><small>${state}</small>${action}</div>`;
+		});
+		if (mobility.radiusFree != null)
+			rows.push(`<div class="motion-point"><span>半径</span><small>${mobility.radiusFree ? '可变' : '已限制'}</small></div>`);
+		body = `<div class="section-text">草图共 ${w.health.dof} 自由度 · 箭头表示当前可动方向</div>${rows.join('')}`;
+	}
+	else if (motionOpen) {
+		const defined = new Set(w.health.fullyDefined);
+		const free = Object.values(d.entities).filter(item => !defined.has(item.id));
+		body = `<div class="section-text">草图共 ${w.health.dof} 自由度 · ${free.length} 个未完全定义的实体</div>${free.map(item =>
+			`<button class="motion-target" data-act="pick-${esc(item.id)}">${glyph(item.kind)}${esc(name(d, item.id))}</button>`).join('')}`;
+	}
+	if (!mobility && !motionOpen)
+		return '';
+	return `<div class="mobility"><button type="button" class="motion-head" data-act="motion" aria-expanded="${!!motionOpen}">${summary}<small>${motionOpen ? '收起' : '查看可动方向'}</small></button>${body}</div>`;
 }
 const relationTools = ['relations', 'hv', ...Object.keys(relationNames)];
 const fieldLengths = new Set(['x', 'y', 'cx', 'cy', 'pitch', 'pitch2', 'length', 'second', 'dx', 'dy', 'pictureWidth']);
@@ -289,6 +338,66 @@ function entityTree(d, selected) {
 		tree += buttons(btn('delete', '删除所选'));
 	return tree;
 }
+function definitionPanel(w) {
+	const { d, f, definition, special } = w;
+	const picking = special === 'defineDatum';
+	const plan = definition?.plan;
+	const settings = choice('defineScope', '范围', [
+		['all', '整张草图'],
+		['selection', '所选实体'],
+		['under', '仅欠定义实体'],
+		['loop', '指定闭合轮廓'],
+	], f.defineScope) + choice('defineMode', '方式', [
+		['smart', '智能定义'],
+		['dimensions', '仅尺寸定义'],
+		['quick', '快速固定'],
+	], f.defineMode);
+	const hint = {
+		smart: '优先建立几何关系，再补驱动尺寸。',
+		dimensions: '只添加驱动尺寸，保留已有关系。',
+		quick: '优先固定实体和定义点，剩余自由度用尺寸约束。',
+	}[f.defineMode];
+	let body = `${settings}<div class="section-text">${hint}</div>`;
+	if (f.defineScope === 'loop')
+		body += '<div class="section-text">在画布上点选一条轮廓边。</div>';
+	if (f.defineScope === 'selection')
+		body += '<div class="section-text">点选实体可加入或移出选区。</div>';
+	if (f.defineMode !== 'quick') {
+		body += buttons(btn('defineDatum', picking ? '取消拾取' : '拾取基准点'), f.defineDatum !== 'O' ? btn('defineOrigin', '重置原点') : '');
+		body += `<div class="section-text">${picking ? '点选端点、圆心或其他定义点' : `尺寸基准 · ${esc(refName(d, f.defineDatum))}`}</div>`;
+		if (f.defineDatum !== 'O' && !w.health.fullyDefined?.includes(f.defineDatum))
+			body += '<div class="section-text">基准点可动，将从原点补足定位尺寸。</div>';
+	}
+	let summary = definition?.error
+		? `<div class="inspector-result inspector-warning">${esc(definition.error)}</div>`
+		: '<div class="section-text" role="status">正在校验约束…</div>';
+	let detail = '';
+	if (plan) {
+		const dims = plan.added.filter(c => c.dimension).length;
+		const row = (title, value) => `<div class="definition-row"><span>${title}</span><strong>${value}</strong></div>`;
+		summary = row('范围内实体', plan.ids.length)
+			+ row('范围内自由度', `${plan.before} → ${plan.after}`)
+			+ row('整图自由度', `${plan.initial.dof} → ${plan.health.dof}`)
+			+ row('新增关系 / 尺寸', `${plan.added.length - dims} / ${dims}`);
+		if (plan.after)
+			summary += '<div class="inspector-result inspector-warning">仍有自由度，请更换方式或手动约束。</div>';
+		else if (!plan.added.length)
+			summary += `<div class="section-text">${Object.keys(d.entities).length ? '范围内已完全定义' : '当前草图没有实体'}</div>`;
+		else
+			summary += `<div class="inspector-result">${glyph('check')}${esc(plan.health.backend)} · 几何位置不变</div>`;
+		if (plan.added.length) {
+			const changes = plan.added.map((c) => {
+				const title = c.dimension ? dimText(plan.d, c, w.dimensionDecimals) : relationNames[c.type];
+				return row(esc(title), esc(c.refs.map(id => refName(d, id)).join('、')));
+			}).join('');
+			detail = `<details class="definition-list"><summary>新增明细 · ${plan.added.length}</summary>${changes}</details>`;
+		}
+	}
+	const apply = plan?.added.length && !plan.after && !picking ? btn('apply', '应用', true) : '';
+	return section('定义选项', body) + section('预览', summary
+		+ buttons(apply, btn('recalculateDefinition', '重新计算'), btn('cancel', '取消')) + detail);
+}
+
 function renderPanel(root, w) {
 	const { d, tool, sel, f, variant, picks } = w;
 	const fmt = v => parameterDisplay(v, d.unit, 'length', w.dimensionDecimals);
@@ -316,8 +425,30 @@ function renderPanel(root, w) {
 			|| { hv: ['horizontal', 'vertical'], coincident: ['coincident'] }[tool]?.includes(o.type)
 			|| o.type === tool,
 	);
-	const relationSection = rels.length
-		? section('添加关系', buttons(...rels.map(o => btn(`rel-${o.type}`, relationNames[o.type]))))
+	const single = ids.length === 1 && d.entities[ids[0]];
+	const round = ['arc', 'circle'].includes(single?.kind);
+	const actions = rels.map((o) => {
+		if (o.type === 'fix') {
+			const fixed = d.constraints.find(c => c.type === 'fix' && c.refs[0] === ids[0] && !c.internal && !c.sketchReference);
+			if (fixed)
+				return btn(`unlock-${fixed.id}`, '解除固定');
+			if (w.mobility?.dof === 0)
+				return '';
+		}
+		return btn(`rel-${o.type}`, o.type === 'fix' && single?.kind === 'arc' ? '固定整弧' : relationNames[o.type]);
+	});
+	if (round && rels.some(o => o.type === 'fix')) {
+		const centerFree = w.mobility?.points[0]?.dof ?? (single.p[0] !== 'O');
+		const radiusFree = w.mobility?.radiusFree !== false;
+		if (centerFree)
+			actions.push(btn('round-center', '固定圆心'));
+		if (radiusFree)
+			actions.push(btn('round-radius', '锁定半径'));
+		if (single.kind === 'arc' && centerFree && radiusFree)
+			actions.push(btn('round-both', '固定圆心和半径'));
+	}
+	const relationSection = actions.some(Boolean)
+		? section('添加关系', buttons(...actions))
 		: '';
 	const selected = new Set(sel);
 	const current = sel.length === 1 && d.constraints.find(c => c.id === sel[0]);
@@ -332,7 +463,7 @@ function renderPanel(root, w) {
 	const redundant = (w.health?.redundant || []).filter(id => !partial.includes(id));
 	if (redundant.length || partial.length) {
 		const rows = [...redundant, ...partial].map((id) => {
-			const title = esc(name(d, id));
+			const title = esc(relationLabel(d, id));
 			const action = partial.includes(id)
 				? '<span class="short">部分冗余</span>'
 				: `<button class="standard rem" data-act="forget-${id}" aria-label="放弃${title}" title="放弃">×</button>`;
@@ -340,9 +471,10 @@ function renderPanel(root, w) {
 		});
 		s += section(
 			'过定义 · 诊断',
-			`<div class="section-text">点选关系定位，逐项核对后再移除。${partial.length ? '部分冗余的关系仍限制几何，请保留并检查相关尺寸。' : ''}</div>${rows.join('')}`,
+			`<div class="section-text">整张草图剩余 ${w.health.dof} 自由度${partial.length ? '，部分冗余的关系仍限制几何。' : ''}</div>${rows.join('')}${buttons(btn('reviewConstraints', '预览修复方案', true))}`,
 		);
 	}
+	s += mobilityPanel(w);
 	const variantsList = variants[tool] || [];
 	if (variantsList.length) {
 		s += section(
@@ -522,6 +654,9 @@ function renderPanel(root, w) {
 			);
 		}
 		s += buttons(btn('apply', w.editing ? '更新' : '创建', true), btn('cancel', '取消'));
+	}
+	else if (tool === 'fullyDefine') {
+		s += definitionPanel(w);
 	}
 	else if (tool === 'dim') {
 		const types = dimensionTypes(d, ids);
@@ -715,17 +850,15 @@ function renderPanel(root, w) {
 				|| c.refs.some(id => selectedRefs.has(id))
 				|| (!sel.length && ['select', 'relations'].includes(tool))),
 	);
-	if (relevant.length) {
-		const centers = new Map(Object.values(d.entities)
-			.filter(e => ['circle', 'arc', 'ellipse', 'ellipseArc'].includes(e.kind))
-			.map(e => [e.p[0], e.id]));
+	if (relevant.length && tool !== 'fullyDefine') {
 		s += section(
 			'尺寸与关系',
 			relevant.map((c) => {
 				const status = c.dangling ? ' · 引用失效' : partial.includes(c.id) ? ' · 部分冗余' : redundant.includes(c.id) ? ' · 冗余' : '';
-				const refs = c.refs.filter(id => !selectedRefs.has(id));
-				const value = c.dimension ? dimText(d, c, w.dimensionDecimals) : refs.map(id => name(d, centers.get(id) || id)).join('、');
-				return listItem(c.id, (dimNames[c.type] || relationNames[c.type] || '中心关系') + status, c.dimension ? 'dim' : c.type, value);
+				const refs = c.refs.filter(id => !selected.has(id));
+				const pointLabel = id => e && pointRoles[e.kind] && e.p.includes(id) ? pointRoles[e.kind][e.p.indexOf(id)] : refName(d, id);
+				const value = c.dimension ? dimText(d, c, w.dimensionDecimals) : refs.map(pointLabel).join('、');
+				return listItem(c.id, (dimNames[c.type] || relationNames[c.type] || '中心关系') + status, c.dimension ? 'dim' : c.type, value, selected.has(c.id));
 			}).join(''),
 		);
 	}
@@ -747,7 +880,7 @@ function renderPanel(root, w) {
 			const result = w.geometryIssue
 				? '<div class="inspector-result inspector-warning">轮廓存在问题</div>'
 				: message ? `<div class="inspector-result">${glyph('check')}${message}</div>` : '';
-			s += section('草图检查', result + buttons(btn('checkContours', '检查轮廓是否闭合')));
+			s += section('草图检查', result + buttons(btn('checkContours', '检查轮廓是否闭合'), btn('fullyDefine', '完全定义草图')));
 		}
 		else {
 			s += '<div class="section-text inspector-empty">选择绘制工具开始草图</div>';

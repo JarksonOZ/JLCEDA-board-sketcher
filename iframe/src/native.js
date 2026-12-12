@@ -1,5 +1,5 @@
 import { Algorithm, GcsWrapper, init_planegcs_module, InternalAlignmentType, SolveStatus } from '@salusoft89/planegcs';
-import { add, dir, dist, entityPoints, mix, mul, norm, sub, sweep } from './geometry.js';
+import { add, dir, dist, entityPoints, mix, mul, norm, sub, sweep, wrap } from './geometry.js';
 import { lineGapNeedsParallel, sharedTangentPoint } from './solver.js';
 
 let loadPromise = null;
@@ -109,16 +109,35 @@ function nativeSolve(d, m, move = null) {
 		};
 		const equalRadius = () => push('equal', { param1: radiusRef(e), param2: radiusRef(f) }, '-r');
 		switch (c.type) {
-			case 'fix':
-				for (const [i, p] of (e ? entityPoints(e) : [a]).entries()) {
+			case 'fix': {
+				const arc = e?.kind === 'arc' || e?.kind === 'arcslot';
+				const points = arc ? [e.p[0]] : e ? entityPoints(e) : [a];
+				for (const [i, p] of points.entries()) {
 					if (p === 'O')
 						continue;
 					push('coordinate_x', { p_id: p, x: c.fixed.pts[i].x }, `x${i}`);
 					push('coordinate_y', { p_id: p, y: c.fixed.pts[i].y }, `y${i}`);
 				}
+				if (arc) {
+					// arc_rules already enforces a common radius. Lock the five independent
+					// parameters from the stored snapshot instead of six point coordinates.
+					const [center, start] = c.fixed.pts;
+					const lock = (prop, value) => push('equal', { param1: { o_id: e.id, prop }, param2: value }, prop);
+					// A shared origin endpoint already determines its direction and radius.
+					if (e.p[1] !== 'O' && e.p[2] !== 'O')
+						lock('radius', dist(center, start));
+					for (const [i, prop] of [[e.cw ? 2 : 1, 'start_angle'], [e.cw ? 1 : 2, 'end_angle']]) {
+						if (e.p[i] === 'O')
+							continue;
+						const current = dir(sub(d.points[e.p[i]], d.points[e.p[0]]));
+						const target = dir(sub(c.fixed.pts[i], center));
+						lock(prop, current + wrap(target - current));
+					}
+				}
 				if (c.fixed.r !== undefined)
 					push('equal', { param1: radiusRef(e), param2: c.fixed.r }, 'r');
 				break;
+			}
 			case 'horizontal':case 'vertical':
 				if (c.alignMidpoint) {
 					const [start, end] = f.p;

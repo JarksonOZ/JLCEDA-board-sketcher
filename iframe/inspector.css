@@ -61,7 +61,12 @@
 #detail .confirm{font-weight:600;background:var(--active);color:var(--sel)}
 #detail .confirm:hover:not(:disabled){background:color-mix(in srgb,var(--sel) 19%,var(--shell))}
 #detail [data-act=delete],#detail [data-act=deletePicture]{color:var(--error)}
-#detail [data-act=checkContours]{justify-content:flex-start;text-align:left;background:none;padding-inline:0;gap:8px}
+#detail [data-act=checkContours],#detail [data-act=fullyDefine]{justify-content:flex-start;text-align:left;background:none;padding-inline:0;gap:8px}
+#detail .definition-row{display:flex;align-items:baseline;justify-content:space-between;gap:8px;padding:4px 0;font-variant-numeric:tabular-nums}
+#detail .definition-row span{color:var(--muted)}
+#detail .definition-row strong{font-weight:500;text-align:right}
+#detail .definition-list{margin-top:12px;border-top:1px solid var(--line);font-size:12px}
+#detail .definition-list summary{padding:9px 0;cursor:pointer;color:var(--muted)}
 #detail .chip{border:0;background:var(--quiet)}
 #detail .chip-remove{border:0}
 
@@ -79,6 +84,23 @@
 #detail .item:hover>.rem,#detail .item:focus-within>.rem,#detail .inspector-object:hover>.rem,#detail .inspector-object:focus-within>.rem,#detail .rem[data-act^="forget-"]{opacity:1;pointer-events:auto}
 #detail button.rem:hover:not(:disabled){color:var(--error);background:var(--hover)}
 #detail button.rem .ico{width:15px;height:15px}
+#detail .mobility{padding:5px var(--gutter) 7px;border-bottom:1px solid var(--line)}
+#detail .motion-head,#detail .motion-target{width:100%;min-height:28px;padding:3px 0;color:var(--sel);font-size:13px;white-space:normal;justify-content:space-between;text-align:left}
+#detail .motion-target{justify-content:flex-start;color:var(--ink)}
+#detail .motion-point{min-height:30px;display:flex;align-items:center;gap:6px;font-size:13px;flex-wrap:wrap}
+#detail .motion-point button:first-child{padding:2px 0;color:var(--ink)}
+#detail .motion-head small,#detail .motion-point small{font-size:12px;color:var(--muted)}
+#detail .motion-point .standard{margin-left:auto;font-size:12px;min-height:24px;padding:2px 6px}
+#constraintReview{width:min(316px,92vw);margin:auto 12px 42px auto;padding:16px;gap:12px;overflow:auto}
+#constraintReview::backdrop{background:transparent}
+#constraintReview h2{margin:0;font-size:16px;font-weight:600;line-height:1.4}
+#constraintReview .review-related,#constraintReview .review-result{white-space:pre-line;line-height:1.65;overflow-wrap:anywhere;font-size:13px;color:var(--muted)}
+#constraintReview .review-choices{display:grid;gap:4px}
+#constraintReview .review-choices button{text-align:left;justify-content:flex-start;white-space:normal;min-height:34px;line-height:1.5;padding:6px 8px;background:var(--quiet)}
+#constraintReview .review-choices button[aria-pressed=true]{color:var(--sel);background:var(--active);border-color:var(--sel)}
+#constraintReview .review-buttons{display:flex;justify-content:flex-end;gap:8px}
+#constraintReview .primary[hidden]{display:none}
+#dof[aria-expanded=true]{color:var(--sel);background:var(--active)}
 #detail .item>button.has-error,#detail .item>button.has-error>*{color:var(--error)}
 #inspectorEntities .item>button:first-child{min-height:35px;gap:10px}
 @media(hover:none){#detail button.rem{opacity:1;pointer-events:auto}}

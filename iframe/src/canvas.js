@@ -133,8 +133,7 @@ function inDimensionUnit(d, c, value) {
 function dimensionInputValue(d, c) {
 	return Number(inDimensionUnit(d, c, dimensionValue(d, c)).toPrecision(15)).toString();
 }
-function dimText(d, c, decimals = null) {
-	const measured = dimensionValue(d, c);
+function dimText(d, c, decimals = null, measured = dimensionValue(d, c)) {
 	const value = inDimensionUnit(d, c, measured);
 	const suffix = dimensionUnit(d, c);
 	let n;
@@ -332,6 +331,11 @@ function drawScene(canvas, v, d, prefs, ctx) {
 	if (!ctx.selectReferences)
 		svg += overlay;
 	const groups = outlines(d, true, Math.max(0.002, 0.2 / s));
+	if (ctx.previous && ctx.previous !== d) {
+		const old = outlines(ctx.previous, true, Math.max(0.002, 0.2 / s));
+		for (const { pieces } of old)
+			svg += `<path d="${pathOf(pieces, v)}" fill="none" stroke="var(--muted)" stroke-width="1.3" stroke-dasharray="5 4" pointer-events="none"/>`;
+	}
 	for (const group of groups) {
 		const { id, e, pieces } = group;
 		const hover = ctx.dimensionHover === id;
@@ -412,7 +416,7 @@ function drawScene(canvas, v, d, prefs, ctx) {
 					const a = screen(p, v);
 					const b = screen(add(p, mul(normal, offset / s)), v);
 					svg += line(a, b, 'stroke="var(--dim)" stroke-dasharray="3 3" pointer-events="none"');
-					svg += `<circle data-curvature-handle="${id}:${end}" cx="${b.x}" cy="${b.y}" r="4.5" fill="var(--paper)" stroke="var(--dim)" style="cursor:crosshair"/>`;
+					svg += `<circle data-curvature-handle="${id}:${end}" cx="${b.x}" cy="${b.y}" r="4.5" fill="var(--paper)" stroke="var(--dim)"/>`;
 				}
 			}
 			if (e.style === 'control') {
@@ -445,6 +449,19 @@ function drawScene(canvas, v, d, prefs, ctx) {
 		const fill = measured ? 'var(--dim-source)' : chosen.includes(id) || hover ? 'var(--sel)' : 'var(--paper)';
 		const stroke = measured ? 'var(--dim-source)' : hover ? 'var(--sel)' : ctx.conflicts?.includes(id) ? 'var(--error)' : ctx.overDefined.has(id) ? 'var(--over)' : ctx.fullyDefined.has(id) ? 'var(--edge)' : 'var(--sel)';
 		svg += `<circle data-hit="${id}"${hover || measured ? ` data-dimension-target="${hover ? 'hover' : 'picked'}"` : ''} cx="${q.x}" cy="${q.y}" r="3.5" fill="${fill}" stroke="${stroke}"/>`;
+	}
+	if (ctx.motion) {
+		for (const { id, dof, direction } of ctx.motion) {
+			if (!dof || !d.points[id])
+				continue;
+			const q = screen(d.points[id], v);
+			svg += '<g data-motion="true" pointer-events="none" stroke="var(--sel)" stroke-width="1.3" fill="none">';
+			for (const { x, y } of direction ? [direction] : [xy(1, 0), xy(0, 1)]) {
+				for (const sign of [-1, 1])
+					svg += svgLine(q.x + 6 * sign * x, q.y - 6 * sign * y, q.x + 20 * sign * x, q.y - 20 * sign * y, 'marker-end="url(#mark-selected)"');
+			}
+			svg += '</g>';
+		}
 	}
 	if (prefs.dimensions) {
 		for (const c of d.constraints) {

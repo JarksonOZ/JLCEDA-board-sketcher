@@ -23,6 +23,7 @@ import { pointSnapPixels, snapCandidates, snapLabel } from '../iframe/src/snaps.
 import {
 	angleGeometry,
 	createRelation,
+	entityMobility,
 	makeDimension,
 	measure,
 	solveModel as runSolver,
@@ -1371,6 +1372,79 @@ await test('retained elliptical arcs, Beziers and slot edges preserve their geom
 		assert.ok(kept.length);
 	}
 });
+await test('arc mobility separates endpoint motion from radius and ignores unrelated geometry', () => {
+	const d = blank();
+	const [arc] = shape(d, 'arc', [[20, 30], [17, 26], [23, 26]], 0, { clockwise: true });
+	const [center, start, end] = d.entities[arc].p;
+	shape(d, 'circle', [[10, 10], [12, 10]]);
+	assert.equal(entityMobility(d, arc).dof, 5);
+	const sized = copy(d);
+	rule(sized, 'radius', [arc], { dimension: true, value: 5 });
+	assert.equal(entityMobility(sized, arc).dof, 4);
+	assert.equal(entityMobility(sized, arc).radiusFree, false);
+	createRelation(sized, 'fix', [center]);
+	const rotating = entityMobility(sized, arc);
+	assert.equal(rotating.dof, 2);
+	assert.deepEqual(rotating.points.map(p => p.dof), [0, 1, 1]);
+	const dir = rotating.points[1].direction;
+	mm(Math.hypot(dir.x, dir.y), 1);
+	mm(dir.x * 3 + dir.y * 4, 0);
+	createRelation(d, 'fix', [start]);
+	createRelation(d, 'fix', [end]);
+	const before = structuredClone(d);
+	const free = entityMobility(d, arc);
+	assert.equal(free.dof, 1);
+	assert.equal(free.radiusFree, true);
+	assert.deepEqual(free.points.map(p => p.dof), [1, 0, 0]);
+	mm(Math.abs(free.points[0].direction.y), 1);
+	assert.deepEqual(d, before);
+	rule(d, 'radius', [arc], { dimension: true, value: 5 });
+	assert.equal(solveModel(d).dof, 3);
+	assert.equal(entityMobility(d, arc).dof, 0);
+	assert.equal(entityMobility(d, arc).radiusFree, false);
+});
+
+await test('point and line mobility count shared translations only once', () => {
+	const d = blank();
+	const [line] = shape(d, 'line', [[2, 3], [10, 3]]);
+	const [start, end] = d.entities[line].p;
+	createRelation(d, 'horizontal', [line]);
+	rule(d, 'length', [line], { dimension: true, value: 8 });
+	assert.equal(entityMobility(d, line).dof, 2);
+	createRelation(d, 'horizontal', [start, 'O']);
+	solveModel(d);
+	const motion = entityMobility(d, line);
+	assert.equal(motion.dof, 1);
+	assert.equal(motion.radiusFree, null);
+	assert.deepEqual(motion.points.map(p => p.dof), [1, 1]);
+	mm(Math.abs(entityMobility(d, end).points[0].direction.x), 1);
+	assert.equal(entityMobility(d, 'O').dof, 0);
+	assert.equal(entityMobility(d, 'absent'), null);
+	createRelation(d, 'vertical', [start, 'O']);
+	solveModel(d);
+	assert.equal(entityMobility(d, line).dof, 0);
+	d.entities[line].kind = 'unsupported';
+	assert.equal(entityMobility(d, line), null);
+});
+
+await test('circle mobility follows shared centers, reference dimensions and radius locks', () => {
+	const d = blank();
+	const [a] = shape(d, 'circle', [[6, 8], [10, 8]]);
+	const [b] = shape(d, 'circle', [[6, 8], [12, 8]]);
+	assert.equal(entityMobility(d, b).dof, 3);
+	createRelation(d, 'fix', [a]);
+	createRelation(d, 'concentric', [a, b]);
+	rule(d, 'radius', [b], { dimension: true, value: 6, reference: true });
+	const free = entityMobility(d, b);
+	assert.equal(free.dof, 1);
+	assert.equal(free.radiusFree, true);
+	assert.equal(free.points[0].dof, 0);
+	assert.equal(free.points[0].direction, null);
+	d.constraints.at(-1).reference = false;
+	assert.equal(entityMobility(d, b).dof, 0);
+	assert.equal(entityMobility(d, b).radiusFree, false);
+});
+
 await test('production PlaneGCS drives dimensions, reports DOF, handles constrained dragging and conflicts', async () => {
 	const m = await init_planegcs_module({ locateFile: () => new URL('../node_modules/@salusoft89/planegcs/dist/planegcs_dist/planegcs.wasm', import.meta.url).href });
 	let calls = 0;

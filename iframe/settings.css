@@ -57,6 +57,8 @@
 #prefs .pref-picker,#prefs .pref-rgb{display:flex;align-items:center;gap:9px;flex-wrap:wrap}
 #prefs .pref-picker{margin-top:13px}
 #prefs .pref-picker b{min-width:46px}
+#prefs .pref-swatches .pref-check{grid-column:2/-1;padding-left:8px}
+#prefs .pref-sample{cursor:var(--cursor-tool,crosshair)}
 #prefs .pref-picker #wheel{width:34px;padding:2px;cursor:pointer}
 #prefs .pref-rgb{margin-left:auto;color:var(--muted)}
 #prefs .pref-rgb input{width:53px;margin-left:4px;appearance:textfield}
@@ -119,6 +121,7 @@
 	#prefs .pref-catalog{height:200px}
 }
 @media(max-width:365px){
+	#prefs .pref-swatches .pref-check{grid-column:1/-1}
 	#prefs .pref-swatches{grid-template-columns:repeat(2,minmax(0,1fr))}
 	#prefs .pref-segment button{min-width:60px}
 }

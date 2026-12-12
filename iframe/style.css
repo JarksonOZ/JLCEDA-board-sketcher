@@ -132,9 +132,8 @@ button.primary:hover:not(:disabled){background:var(--action);filter:brightness(1
  #library .pane-title .ico{width:15px;height:15px}
 }
 .stage{position:relative;min-width:0;min-height:0;background:var(--paper);overflow:hidden}
-#drawing{display:block;width:100%;height:100%;touch-action:none;user-select:none;cursor:default}
+#drawing{display:block;width:100%;height:100%;touch-action:none;user-select:none;cursor:var(--cursor-select,default)}
 #drawing:focus:not(:focus-visible){outline:none}
-#drawing.dimensioning{cursor:crosshair}
 .drawing-text{font-family:"Cascadia Mono",Consolas,monospace;letter-spacing:.02em}
 .text-area{align-items:start}
 .text-area textarea{width:100%;min-width:0;min-height:38px;resize:vertical;padding:4px 6px;color:var(--ink);background:var(--shell);border:1px solid var(--line);border-radius:3px;font:inherit}
@@ -248,7 +247,7 @@ input[type=checkbox]{accent-color:var(--sel)}
 #detail .item>button:first-child{flex:1;min-width:0;text-align:left;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 #detail button[aria-pressed=true]{border-color:var(--sel);color:var(--sel);background:var(--active)}
 #drawing{touch-action:none;user-select:none}
-#drawing.tool{cursor:crosshair}
+#drawing.tool,#drawing.dimensioning,#drawing [data-curvature-handle],#drawing.tool g[data-dim] .drawing-text,#drawing.tool .dimension-label{cursor:var(--cursor-tool,crosshair)}
 #hint{overflow:hidden;max-width:60vw;white-space:nowrap;text-overflow:ellipsis}
 #hint.error{color:light-dark(#a52821,#ffad9d)}
 #dialogPlacement,#dialogRead,#dialogSheetDelete{max-width:430px;background:var(--shell);color:var(--ink);border:1px solid var(--line);border-radius:6px;padding:16px}
@@ -296,11 +295,6 @@ input[type=checkbox]{accent-color:var(--sel)}
 .status .state{flex:1;min-width:0;max-width:none}
 .status>.spring{display:none}
 .ghost-icon:disabled{opacity:.4}
-/* 绘制十字光标：cursor:crosshair 的颜色由操作系统主题决定，应用切深色时会在深画布上看不清。
-   自带 SVG 光标跟随应用主题：浅色用纯黑细线，深色用纯白细线，不加描边光晕。 */
-:root{--cursor-tool:url("data:image/svg+xml;charset=utf-8,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16'%3E%3Cpath d='M8 .8v14.4M.8 8h14.4' stroke='%23151b22' stroke-width='1' stroke-linecap='round'/%3E%3C/svg%3E") 8 8,crosshair}
-:root[data-theme=dark]{--cursor-tool:url("data:image/svg+xml;charset=utf-8,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16'%3E%3Cpath d='M8 .8v14.4M.8 8h14.4' stroke='%23f2f6fa' stroke-width='1' stroke-linecap='round'/%3E%3C/svg%3E") 8 8,crosshair}
-#drawing.tool,#drawing.dimensioning{cursor:var(--cursor-tool)}
 .shortcut-group{margin:15px 0 5px;color:var(--muted);font-size:11.5px;font-weight:600}
 .shortcut-group:first-of-type{margin-top:6px}
 /* 草图行右键菜单（manual popover：不关闭已打开的草图列表，并能盖在它上面） */

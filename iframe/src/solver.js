@@ -602,7 +602,7 @@ function equations(d, move) {
 		if (p && id !== 'O')
 			group({ id: 'drag' }, [id], () => [p.x - target.x, p.y - target.y], 0.02);
 	}
-	return { vars, groups };
+	return { vars, groups, index };
 }
 function linearize(vars, groups, centered = false) {
 	const rows = [];
@@ -724,7 +724,7 @@ function rankOf(rows) {
 		if (row.size === 1)
 			fixed.add(pivot);
 	}
-	return { rank: basis.size, fixed, redundant: [...by].filter(([, v]) => !v).map(([id]) => id) };
+	return { rank: basis.size, basis, fixed, redundant: [...by].filter(([, v]) => !v).map(([id]) => id) };
 }
 
 function definedIds(d, vars, fixed) {
@@ -766,6 +766,99 @@ function components(d) {
 	for (const e of Object.values(d.entities))group(e.id).entities[e.id] = e;
 	for (const c of active)group(c.refs.find(id => id !== 'O') ?? 'O').constraints.push(c);
 	return [...parts.values()];
+}
+
+// Project the free parameters onto all selected coordinates at once, including
+// shared endpoints only once. Unselected geometry may still move independently.
+export function selectionDof(d, ids) {
+	const target = new Set(ids.flatMap(id => [id, ...entityPoints(d.entities[id])]));
+	const { vars, groups } = equations(d, null);
+	const { basis } = rankOf(linearize(vars, groups, true));
+	const rows = [];
+	for (const [i, v] of vars.entries()) {
+		if (!target.has(v.id))
+			continue;
+		const cols = basis.has(i) ? [...basis.get(i)].filter(([k]) => k !== i) : [[i, 1]];
+		rows.push({ cols });
+	}
+	return rankOf(rows).rank;
+}
+
+// Each coordinate is a linear combination of the component's free parameters.
+// Project those motions onto the selection: two movable endpoints may share
+// the same translation, so counting their free coordinates overstates mobility.
+export function entityMobility(d, id) {
+	try {
+		if (!Object.hasOwn(d.points, id) && !Object.hasOwn(d.entities, id))
+			return null;
+		if (!['point', 'text', 'line', 'circle', 'arc', 'slot', 'arcslot', 'polygon', 'ellipse', 'ellipseArc', 'parabola', 'conic', 'equation', 'spline'].includes(kind(d, id)))
+			return null;
+		if (id === 'O')
+			return { dof: 0, points: [{ id, dof: 0, direction: null }], radiusFree: null };
+		const part = components(d).find(p => p.entities[id] || p.points[id]);
+		if (!part)
+			return null;
+		validate(part);
+		// linearize perturbs the variables in place. Keep the live sketch read-only.
+		for (const [key, p] of Object.entries(part.points))part.points[key] = { ...p };
+		for (const [key, e] of Object.entries(part.entities))part.entities[key] = { ...e };
+		const { vars, groups, index } = equations(part, null);
+		const rows = linearize(vars, groups, true);
+		if (rows.some(r => !Number.isFinite(r.error) || r.cols.some(([, v]) => !Number.isFinite(v))))
+			return null;
+		const { basis } = rankOf(rows);
+		const selected = [];
+		function project(ref, key) {
+			const i = index.get(`${ref}:${key}`);
+			const cols = new Map();
+			if (basis.has(i)) {
+				for (const [k, v] of basis.get(i)) {
+					if (k !== i)
+						cols.set(k, -v);
+				}
+			}
+			else if (i !== undefined) {
+				cols.set(i, 1);
+			}
+			selected.push({ cols });
+			return cols;
+		}
+		const entity = part.entities[id];
+		const points = (entity ? entityPoints(entity) : [id]).map((ref) => {
+			const x = project(ref, 'x');
+			const y = project(ref, 'y');
+			const dof = rankOf([{ cols: x }, { cols: y }]).rank;
+			let direction = null;
+			if (dof === 1) {
+				const [k] = [...x, ...y].reduce((a, b) => Math.abs(a[1]) >= Math.abs(b[1]) ? a : b);
+				direction = unit({ x: x.get(k) || 0, y: y.get(k) || 0 });
+			}
+			return { id: ref, dof, direction };
+		});
+		let radiusFree = null;
+		if (entity?.r !== undefined) {
+			const radius = project(id, 'r');
+			if (entity.kind === 'circle')
+				radiusFree = rankOf([{ cols: radius }]).rank > 0;
+		}
+		if (entity?.rho !== undefined)
+			project(id, 'rho');
+		if (entity?.kind === 'arc') {
+			// dr = unit(start - center) · (dStart - dCenter).
+			const { x, y } = unit(vector(part, id));
+			const radial = new Map();
+			for (const [i, scale] of [-x, -y, x, y].entries()) {
+				for (const [k, v] of selected[i].cols)
+					radial.set(k, (radial.get(k) || 0) + scale * v);
+			}
+			radiusFree = rankOf([{ cols: radial }]).rank > 0;
+		}
+		return { dof: rankOf(selected).rank, points, radiusFree };
+	}
+	catch {
+		// A missing or unsupported reference must not interrupt the editor.
+		return null;
+	}
 }
 
 // Dense PlaneGCS workspaces can exhaust the WASM heap before solve() returns.

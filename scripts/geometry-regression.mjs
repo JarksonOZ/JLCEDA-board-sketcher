@@ -2,16 +2,19 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { init_planegcs_module } from '@salusoft89/planegcs';
 import { corner, cut, drawEntity } from '../iframe/src/commands.js';
+import { locksForRound, problems, repairOptions, solveEdit } from '../iframe/src/constraint-review.js';
+import { planDefinition } from '../iframe/src/fully-define.js';
 import { blank, copy, curvatureFrame, curvePieces, dist, entity, nearestPiece, outlines, point, rule, xy } from '../iframe/src/geometry.js';
 import { nativeSolve } from '../iframe/src/native.js';
 import { activateSheet, addSheet, deleteSheet, projectEntities, referenceSnapSketch, reserveSheetIds, syncSketchReferences, visibleReferences } from '../iframe/src/sheets.js';
 import { cutSketchSelection, pasteSketchSelection } from '../iframe/src/sketch-clipboard.js';
-import { createRelation, solveModel } from '../iframe/src/solver.js';
+import { createRelation, entityMobility, solveModel } from '../iframe/src/solver.js';
 import { boardContours } from '../iframe/src/topology.js';
 
 const wasm = new URL('../node_modules/@salusoft89/planegcs/dist/planegcs_dist/planegcs.wasm', import.meta.url);
 const module = await init_planegcs_module({ locateFile: () => wasm.href });
-const solve = (d, move = null) => solveModel(d, move, (doc, drag) => nativeSolve(doc, module, drag));
+const native = (doc, drag) => nativeSolve(doc, module, drag);
+const solve = (d, move = null) => solveModel(d, move, native);
 const shape = (d, kind, pts, options = {}) => entity(d, kind, pts.map(p => point(d, xy(...p))), options);
 const end = (d, id) => curvePieces(d, d.entities[id]).at(-1).b;
 const near = (a, b, tolerance = 1e-6) => assert.ok(dist(a, b) < tolerance, JSON.stringify({ a, b }));
@@ -158,6 +161,372 @@ test('All four corners resolve on closed loops and out-of-order multi-selections
 			assert.equal(boardContours(d).length, 1);
 		}
 	}
+});
+
+test('Fix restores stored arc and slot geometry without redundant endpoint coordinates', () => {
+	for (const cw of [false, true]) {
+		for (const kind of ['arc', 'arcslot']) {
+			const d = blank();
+			const slot = kind === 'arcslot';
+			const id = shape(d, kind, [[1, 9], [-999, 9], [1, 1009]], slot ? { cw, r: 2 } : { cw });
+			const [center, start, last] = d.entities[id].p;
+			assert.equal(solve(d).dof, slot ? 6 : 5);
+			const { fixed } = createRelation(d, 'fix', [id]);
+			const saved = copy(d);
+			saved.points[start].y -= 0.1; // Cross the atan2 branch cut of a stored endpoint.
+			saved.points[last].x += 0.5;
+			saved.points[center].x += 0.5;
+			if (slot)
+				saved.entities[id].r = 3;
+			const stats = solve(saved);
+			assert.equal(stats.backend, 'PlaneGCS');
+			assert.equal(stats.dof, 0);
+			assert.deepEqual(stats.redundant, []);
+			assert.deepEqual(stats.partiallyRedundant, []);
+			saved.entities[id].p.forEach((p, i) => near(saved.points[p], fixed.pts[i]));
+			if (slot)
+				assert.ok(Math.abs(saved.entities[id].r - 2) < 1e-6);
+		}
+	}
+});
+
+test('Fix accounts for an arc center or endpoint at the permanent origin', () => {
+	for (const pts of [[null, [4, 3], [3, 4]], [[3, 4], null, [6, 8]], [[3, 4], [6, 8], null]]) {
+		const d = blank();
+		const arc = entity(d, 'arc', pts.map(p => p ? point(d, xy(...p)) : 'O'), { cw: true });
+		assert.equal(solve(d).dof, 3);
+		createRelation(d, 'fix', [arc]);
+		const stats = solve(d);
+		assert.equal(stats.dof, 0);
+		assert.deepEqual(stats.partiallyRedundant, []);
+		assert.deepEqual(stats.redundant, []);
+	}
+});
+
+function arcCutout() {
+	const d = blank();
+	const left = shape(d, 'line', [[-77, -2], [-77, 62]]);
+	const right = shape(d, 'line', [[-13, -2], [-13, 62]]);
+	const arc = shape(d, 'arc', [[-45, 30], [-60, 15], [-30, 15]], { cw: true });
+	const [, a, b] = d.entities[arc].p;
+	const [bl, tl] = d.entities[left].p;
+	const [br, tr] = d.entities[right].p;
+	entity(d, 'line', [tl, tr]);
+	entity(d, 'line', [bl, a]);
+	entity(d, 'line', [br, b]);
+	createRelation(d, 'fix', [left]);
+	createRelation(d, 'fix', [right]);
+	return { d, arc, a, b };
+}
+
+test('Fixing the 270-degree cutout fully defines its shared lines and preserves real overlaps', () => {
+	const { d, arc, a, b } = arcCutout();
+	assert.equal(solve(d).dof, 5);
+	const freeArc = copy(d);
+	createRelation(d, 'fix', [arc]);
+	const stats = solve(d, { [a]: xy(-50, 11) });
+	assert.equal(stats.dof, 0);
+	assert.deepEqual(stats.redundant, []);
+	assert.deepEqual(stats.partiallyRedundant, []);
+	assert.ok(Object.keys(d.entities).every(id => stats.fullyDefined.includes(id)));
+	near(d.points[a], xy(-60, 15));
+	assert.equal(boardContours(d).length, 1);
+	createRelation(freeArc, 'fix', [a]);
+	createRelation(freeArc, 'fix', [b]);
+	assert.equal(solve(freeArc).dof, 1);
+	const fix = createRelation(freeArc, 'fix', [arc]);
+	assert.deepEqual(solve(freeArc).partiallyRedundant, [fix.id]);
+});
+
+function define(d, scope = 'all', selection = [], mode = 'smart') {
+	return planDefinition(d, { scope, selection, mode, datum: 'O', offset: 1 }, native);
+}
+
+test('All three definition modes preserve the 270-degree cutout and its existing locks', async () => {
+	for (const mode of ['smart', 'dimensions', 'quick']) {
+		const { d } = arcCutout();
+		const original = structuredClone(d);
+		const plan = await define(d, 'all', [], mode);
+		assert.deepEqual(d, original);
+		assert.deepEqual([plan.before, plan.after], [5, 0]);
+		assert.deepEqual(copy(plan.d.constraints.slice(0, d.constraints.length)), copy(d.constraints));
+		assert.ok(plan.added.length > 0);
+		assert.equal(plan.added.some(c => c.type === 'fix'), mode === 'quick');
+		if (mode === 'dimensions')
+			assert.ok(plan.added.every(c => c.dimension && !c.reference));
+		const stats = solve(plan.d);
+		assert.equal(stats.backend, 'PlaneGCS');
+		assert.equal(stats.dof, 0);
+		assert.deepEqual(problems(stats), []);
+		for (const [id, p] of Object.entries(d.points))
+			near(plan.d.points[id], p);
+		assert.equal(boardContours(plan.d).length, 1);
+		assert.deepEqual((await define(plan.d, 'all', [], mode)).added, []);
+	}
+});
+
+test('Loop, selection and under-defined scopes leave other contours and layers free', async () => {
+	const { d, arc } = arcCutout();
+	const outer = Object.keys(d.entities);
+	const hole = shape(d, 'circle', [[-71, 51]], { r: 1 });
+	const silk = shape(d, 'line', [[-77, -2], [-77, 62]], { layer: 'silkTop' });
+	const loop = await define(d, 'loop', [arc]);
+	assert.deepEqual(new Set(loop.ids), new Set(outer));
+	assert.deepEqual([loop.before, loop.after, solve(loop.d).dof], [5, 0, 7]);
+	const local = await define(loop.d, 'selection', [hole]);
+	assert.deepEqual(local.ids, [hole]);
+	assert.deepEqual([local.before, local.after, solve(local.d).dof], [3, 0, 4]);
+	const rest = await define(local.d, 'under');
+	assert.deepEqual(rest.ids, [silk]);
+	assert.ok(rest.added.some(c => c.type === 'vertical'));
+	assert.deepEqual([rest.before, rest.after, solve(rest.d).dof], [4, 0, 0]);
+	assert.deepEqual((await define(rest.d, 'under')).added, []);
+});
+
+test('Smart definition anchors the origin and produces independently editable width and height', async () => {
+	const d = blank();
+	const corners = [[0, 0], [35, 0], [35, 25], [0, 25]].map(([x, y]) => point(d, xy(x, y)));
+	for (const [i, id] of corners.entries())
+		entity(d, 'line', [id, corners[(i + 1) % 4]]);
+	const plan = await define(d);
+	assert.deepEqual(plan.added.filter(c => c.dimension).map(c => c.value), [35, 25]);
+	plan.added.find(c => c.type === 'hdist').value = 40;
+	const stats = solve(plan.d);
+	assert.equal(stats.dof, 0);
+	assert.deepEqual(problems(stats), []);
+	near(plan.d.points[corners[0]], xy(0, 0));
+	near(plan.d.points[corners[2]], xy(40, 25));
+});
+
+test('A picked datum must belong to the scope or already be located, and cancellation discards trials', async () => {
+	const d = blank();
+	const a = shape(d, 'circle', [[-12, 8]], { r: 2 });
+	const b = shape(d, 'circle', [[4, 1]], { r: 3 });
+	const datum = d.entities[a].p[0];
+	const original = copy(d);
+	const options = { scope: 'selection', selection: [b], mode: 'dimensions', datum };
+	await assert.rejects(planDefinition(d, options, native), /基准点/);
+	assert.equal(await planDefinition(d, {}, native, () => true), null);
+	assert.deepEqual(d, original);
+	createRelation(d, 'fix', [datum]);
+	const plan = await planDefinition(d, options, native);
+	assert.deepEqual([plan.before, plan.after, plan.health.dof], [3, 0, 1]);
+	assert.equal(plan.added.filter(c => c.refs.includes(datum)).length, 2);
+});
+
+test('Definition skips empty sketches and rejects ambiguous loops and redundant inputs', async () => {
+	assert.deepEqual((await define(blank())).added, []);
+	const { d, arc, a } = arcCutout();
+	await assert.rejects(define(d, 'selection', [a]), /定义点/);
+	shape(d, 'line', [[-77, -2], [-80, -2]]);
+	await assert.rejects(define(d, 'loop', [arc]), /分叉|开口/);
+	createRelation(d, 'fix', [a]);
+	createRelation(d, 'fix', [arc]);
+	const original = structuredClone(d);
+	await assert.rejects(define(d), /冗余|过定义|重复/);
+	assert.deepEqual(d, original);
+});
+
+test('A fixed arc still diagnoses existing driving radii and incompatible dimensions', () => {
+	const d = blank();
+	const arc = shape(d, 'arc', [[1, 1], [6, 1], [1, 6]]);
+	const radius = rule(d, 'radius', [arc], { dimension: true, value: 5 });
+	const fix = createRelation(d, 'fix', [arc]);
+	assert.deepEqual(solve(d).partiallyRedundant, [fix.id]);
+	radius.value = 6;
+	assert.throws(() => solve(d), err => err.conflicts.includes(radius.id) && err.conflicts.includes(fix.id));
+});
+
+test('Center and radius locks leave arc endpoints free to slide on the circle', () => {
+	for (const [mode, dof] of [['center', 3], ['radius', 4], ['both', 2]]) {
+		const d = blank();
+		const arc = shape(d, 'arc', [[1, 1], [6, 1], [1, 6]], { cw: true });
+		const [center, a, b] = d.entities[arc].p;
+		const before = solve(d);
+		const added = locksForRound(d, arc, mode, 4);
+		const result = solveEdit(d, before, added, native);
+		assert.equal(result.dof, dof);
+		assert.deepEqual(problems(result), []);
+		if (mode !== 'radius')
+			assert.deepEqual(added.find(c => c.type === 'fix').refs, [center]);
+		if (mode !== 'center') {
+			const radius = added.find(c => c.type === 'radius');
+			assert.ok(radius.dimension && !radius.reference);
+			assert.equal(radius.value, 5);
+		}
+		if (mode === 'both') {
+			solve(d, { [a]: xy(5, 4), [b]: xy(-2, 5) });
+			near(d.points[a], xy(5, 4));
+			near(d.points[b], xy(-2, 5));
+			near(d.points[center], xy(1, 1));
+		}
+	}
+});
+
+test('Combined circle lock only adds missing controls and respects the fixed origin', () => {
+	for (const fixedRadius of [false, true]) {
+		const d = blank();
+		const circle = entity(d, 'circle', [fixedRadius ? point(d, xy(4, 6)) : 'O'], { r: 3 });
+		if (fixedRadius)
+			rule(d, 'radius', [circle], { dimension: true, value: 3 });
+		const before = solve(d);
+		const added = locksForRound(d, circle, 'both', 2);
+		assert.deepEqual(added.map(c => c.type), [fixedRadius ? 'fix' : 'radius']);
+		const result = solveEdit(d, before, added, native);
+		assert.equal(result.dof, 0);
+		assert.deepEqual(problems(result), []);
+		assert.throws(() => locksForRound(d, circle, 'both', 2));
+	}
+});
+
+function rejectedReview(pending, before, added) {
+	let review;
+	assert.throws(() => solveEdit(pending, before, [added], native), (error) => {
+		review = error.review;
+		return !!review && review.hits.includes(added.id);
+	});
+	assert.deepEqual(review.ids, [added.id]);
+	assert.notEqual(review.pending, pending);
+	return review;
+}
+
+test('Review replaces a redundant arc lock with a radius without changing either input', () => {
+	const d = blank();
+	const arc = shape(d, 'arc', [[1, 1], [6, 1], [1, 6]], { cw: true });
+	const [, a, b] = d.entities[arc].p;
+	createRelation(d, 'fix', [a]);
+	createRelation(d, 'fix', [b]);
+	const before = solve(d);
+	const saved = structuredClone(d);
+	const pending = copy(d);
+	const fix = createRelation(pending, 'fix', [arc]);
+	const review = rejectedReview(pending, before, fix);
+	const snapshot = structuredClone(review);
+	const options = repairOptions(d, before, review, native, 3);
+	const replacement = options.find(o => o.id === fix.id && o.action === '用半径尺寸替代固定');
+	assert.ok(replacement);
+	assert.deepEqual(replacement.d.constraints.map(c => c.type), ['fix', 'fix', 'radius']);
+	assert.equal(replacement.d.constraints.at(-1).value, 5);
+	assert.equal(replacement.result.dof, 0);
+	assert.deepEqual(problems(solve(replacement.d)), []);
+	assert.deepEqual(d, saved);
+	assert.deepEqual(review, snapshot);
+});
+
+test('A point sliding around a fixed center and radius can be located with one coordinate', () => {
+	for (const start of [[6, 1], [1, 6]]) {
+		const d = blank();
+		const arc = shape(d, 'arc', [[1, 1], start, [-4, 1]]);
+		const pointId = d.entities[arc].p[1];
+		locksForRound(d, arc, 'both', 3);
+		const before = solve(d);
+		const pending = copy(d);
+		const review = rejectedReview(pending, before, createRelation(pending, 'fix', [pointId]));
+		const [option] = repairOptions(d, before, review, native, 3);
+		assert.equal(option.d.constraints.at(-1).type, start[0] === 6 ? 'vdist' : 'hdist');
+		assert.equal(option.result.dof, 1);
+		assert.equal(entityMobility(option.d, pointId).dof, 0);
+		assert.deepEqual(problems(option.result), []);
+		near(option.d.points[pointId], d.points[pointId]);
+	}
+});
+
+test('Review never removes a driving dimension needed by an equation curve', () => {
+	const d = blank();
+	const circle = shape(d, 'circle', [[1, 1]], { r: 5 });
+	const radius = rule(d, 'radius', [circle], { dimension: true, value: 5 });
+	shape(d, 'equation', [[0, 0], [1, 0]], { formulaY: `${radius.id}*x`, domainStart: 0, domainEnd: 1 });
+	const before = solve(d);
+	const pending = copy(d);
+	const fix = createRelation(pending, 'fix', [circle]);
+	const review = rejectedReview(pending, before, fix);
+	const options = repairOptions(d, before, review, native, 3);
+	assert.ok(!options.some(o => o.id === radius.id));
+	assert.doesNotThrow(() => outlines(d, true));
+});
+
+test('Old partial redundancy cannot hide a new diameter driver on a fixed circle', () => {
+	const d = blank();
+	const circle = shape(d, 'circle', [[2, 3]], { r: 5 });
+	rule(d, 'hdist', ['O', d.entities[circle].p[0]], { dimension: true, value: 2 });
+	createRelation(d, 'fix', [circle]);
+	rule(d, 'radius', [circle], { dimension: true, value: 5 });
+	const before = solve(d);
+	assert.equal(before.dof, 0);
+	const pending = copy(d);
+	const extra = rule(pending, 'diameter', [circle], { dimension: true, value: 10 });
+	assert.throws(() => solveEdit(pending, before, [extra], native, d), e => !!e.review);
+});
+
+test('Duplicate and conflicting driving radii can each become reference dimensions', () => {
+	for (const value of [5, 6]) {
+		const d = blank();
+		const circle = shape(d, 'circle', [[1, 1]], { r: 5 });
+		const old = rule(d, 'radius', [circle], { dimension: true, value: 5, expression: '5' });
+		const before = solve(d);
+		const saved = structuredClone(d);
+		const pending = copy(d);
+		const added = rule(pending, 'radius', [circle], { dimension: true, value, expression: String(value) });
+		const review = rejectedReview(pending, before, added);
+		if (value !== 5)
+			assert.ok(review.hits.includes(old.id));
+		const options = repairOptions(d, before, review, native, 3);
+		for (const id of [old.id, added.id]) {
+			const choice = options.find(o => o.id === id && o.action === '改为参考');
+			assert.ok(choice);
+			const reference = choice.d.constraints.find(c => c.id === id);
+			assert.ok(reference.reference && !reference.expression);
+			assert.equal(choice.d.constraints.filter(c => !c.reference).length, 1);
+			assert.deepEqual(problems(solve(choice.d)), []);
+			assert.equal(choice.d.entities[circle].r, id === old.id ? value : 5);
+		}
+		assert.deepEqual(d, saved);
+	}
+});
+
+test('An arc lock and a driving radius can coexist after converting the dimension to reference', () => {
+	for (const lockFirst of [false, true]) {
+		const d = blank();
+		const arc = shape(d, 'arc', [[1, 1], [6, 1], [1, 6]]);
+		const lock = doc => createRelation(doc, 'fix', [arc]);
+		const dim = doc => rule(doc, 'radius', [arc], { dimension: true, value: 5 });
+		const prior = lockFirst ? lock(d) : dim(d);
+		const before = solve(d);
+		const saved = structuredClone(d);
+		const pending = copy(d);
+		const added = lockFirst ? dim(pending) : lock(pending);
+		const review = rejectedReview(pending, before, added);
+		const options = repairOptions(d, before, review, native, 3);
+		const choice = options.find(o => o.id === (lockFirst ? added.id : prior.id) && o.action === '改为参考');
+		assert.ok(choice);
+		assert.ok(choice.d.constraints.find(c => c.type === 'radius').reference);
+		assert.equal(choice.result.dof, 0);
+		assert.deepEqual(problems(choice.result), []);
+		assert.deepEqual(d, saved);
+	}
+});
+
+test('Existing redundant locks allow unrelated edits and can be repaired without losing definition', () => {
+	const d = blank();
+	const arc = shape(d, 'arc', [[1, 1], [6, 1], [1, 6]]);
+	const circle = shape(d, 'circle', [[20, 20]], { r: 4 });
+	for (const pointId of d.entities[arc].p.slice(1))
+		createRelation(d, 'fix', [pointId]);
+	const fix = createRelation(d, 'fix', [arc]);
+	const before = solve(d);
+	assert.deepEqual(problems(before), [fix.id]);
+	const saved = structuredClone(d);
+	const edit = copy(d);
+	const result = solveEdit(edit, before, locksForRound(edit, circle, 'both', 2), native);
+	assert.deepEqual(problems(result), [fix.id]);
+	assert.equal(result.dof, 0);
+	const options = repairOptions(d, before, { pending: d, ids: [], hits: [fix.id] }, native, 3);
+	assert.ok(options.some(o => o.action === '用半径尺寸替代固定'));
+	for (const choice of options) {
+		assert.equal(choice.result.dof, before.dof);
+		assert.deepEqual(problems(choice.result), []);
+	}
+	assert.deepEqual(d, saved);
 });
 
 test('PlaneGCS partially redundant rows do not mark an entire fixed circle as disposable', () => {

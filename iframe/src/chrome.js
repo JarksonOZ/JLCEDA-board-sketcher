@@ -9,6 +9,24 @@ const minLibraryWidth = 48;
 const dimensionPlaces = Array.from({ length: 9 }, (_, index) => index);
 const keyByTool = Object.fromEntries(Object.entries(toolKeys).map(([key, tool]) => [tool, key.toUpperCase()]));
 
+// Choose black or white by contrast against the actual canvas, even if the
+// user has swapped light and dark paper within one theme.
+function contrastInk(hex) {
+	const [r, g, b] = [1, 3, 5].map((i) => {
+		const value = Number.parseInt(hex.slice(i, i + 2), 16) / 255;
+		return value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4;
+	});
+	return 0.2126 * r + 0.7152 * g + 0.0722 * b > 0.179 ? '#000000' : '#ffffff';
+}
+
+// Two solid pixels per arm and a small gap keep the snap marker visible.
+const crosshair = 'M13 1h2v9h-2zM13 18h2v9h-2zM1 13h9v2H1zM18 13h9v2h-9zM13 13h2v2h-2z';
+const arrow = 'M2 2v18l5-5 4 8 4-2-4-8h7z';
+function pointerImage(path, ink, outline) {
+	const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="28" height="28"><path d="${path}" stroke="${outline}" stroke-width="2" stroke-linejoin="round"/><path d="${path}" fill="${ink}"/></svg>`;
+	return `url("data:image/svg+xml,${encodeURIComponent(svg)}")`;
+}
+
 export function attachChrome(api) {
 	let focusReturn = null;
 	const draw = () => api.draw();
@@ -100,6 +118,7 @@ export function attachChrome(api) {
 		coradial: p('M3 12a9 9 0 0 1 9-9m9 9a9 9 0 0 1-9 9m0-9 6-6') + pt(12, 12),
 		curvature: p('M2 18c5 0 5-12 10-12s5 12 10 12m-12-8h4') + pt(12, 6),
 		fix: box(5, 10, 14, 10, 1.5) + p('M8 10V7a4 4 0 0 1 8 0v3m-4 4v3'),
+		fullyDefine: box(4, 9, 16, 11, 1) + p('M4 6V2m16 4V2M4 4h16M9 14.5l2.3 2.3 4.4-5'),
 		grid: p('M4 7h16M4 12h16M4 17h16M7 4v16m5-16v16m5-16v16'),
 		fit: p('M4 9V4h5m6 0h5v5m0 6v5h-5m-6 0H4v-5') + box(8.5, 8.5, 7, 7, 0.5),
 		grip: [7.5, 12.5, 17.5].map(y => [9, 15].map(x => ring(x, y, 0.65)).join('')).join(''),
@@ -248,6 +267,7 @@ export function attachChrome(api) {
 	add('尺寸与关系', [
 		['dim', '智能尺寸', ['距离', '角度', '半径', '直径', '弧长'], '选择实体或点，再点画布放置尺寸。'],
 		['relations', '几何关系', ['显示', '添加', '删除'], '选择实体后，查看适用的关系和现有关系。'],
+		['fullyDefine', '完全定义', [], '选择定义范围和方式，检查预览后应用。'],
 		['coincident', '重合', ['两点', '点在对象上'], '选择两个点，或点和一条实体。'],
 		['hv', '水平/竖直', ['水平', '竖直'], '选择一条线或两个点。'],
 		['parallel', '平行', [], '选择两条直线。'],
@@ -313,11 +333,12 @@ export function attachChrome(api) {
 		'linear',
 		'polar',
 	];
-	const initialSide = Object.keys(cmds).filter(id => previousSide.includes(id));
+	const initialSide = Object.keys(cmds).filter(id => previousSide.includes(id) || id === 'fullyDefine');
 	const defaultColors = {
 		light: {
 			shell: '#ffffff',
 			paper: '#f0f1f2',
+			cursorInk: null,
 			edge: '#25303a',
 			under: '#4a7fb5',
 			over: '#b5430f',
@@ -332,6 +353,7 @@ export function attachChrome(api) {
 		dark: {
 			shell: '#202328',
 			paper: '#30353b',
+			cursorInk: null,
 			edge: '#e1e6ea',
 			under: '#6f9ecb',
 			over: '#ff9a6b',
@@ -357,6 +379,7 @@ export function attachChrome(api) {
 		major: '主网格',
 		guide: '构造线',
 		dim: '尺寸',
+		cursorInk: '画布光标',
 	};
 	const clone = v => JSON.parse(JSON.stringify(v));
 	const snapOptions = {
@@ -372,7 +395,7 @@ export function attachChrome(api) {
 		angles: '15° 角度增量',
 	};
 	const defaults = {
-		toolVersion: 8,
+		toolVersion: 9,
 		gesturesEnabled: true,
 		gestures: defaultGestures,
 		snapEnabled: true,
@@ -469,6 +492,8 @@ export function attachChrome(api) {
 					valid.side = [...initialSide];
 				valid.showDefinitionColors = ['light', 'dark'].some(t => valid.colors[t].under !== defaultColors[t].under);
 			}
+			if (Number(data.toolVersion || 0) < 9 && valid.side.join() === initialSide.filter(id => id !== 'fullyDefine').join())
+				valid.side = [...initialSide];
 			for (const k of ['leftOpen', 'rightOpen', 'snapEnabled', 'grid', 'dimensions', 'centers', 'gesturesEnabled', 'showDefinitionColors']) {
 				if (typeof data[k] === 'boolean')
 					valid[k] = data[k];
@@ -623,7 +648,13 @@ export function attachChrome(api) {
 	function applyStyle() {
 		const root = document.documentElement;
 		root.dataset.theme = prefs.theme;
-		for (const [k, v] of Object.entries(prefs.colors[prefs.theme])) root.style.setProperty(`--${k}`, v);
+		const colors = prefs.colors[prefs.theme];
+		const ink = colors.cursorInk || contrastInk(colors.paper);
+		const outline = contrastInk(ink);
+		for (const [k, v] of Object.entries(colors)) root.style.setProperty(`--${k}`, v ?? ink);
+		root.style.setProperty('--cursor-tool', `${pointerImage(crosshair, ink, outline)} 14 14, crosshair`);
+		root.style.setProperty('--cursor-select', `${pointerImage(arrow, ink, outline)} 2 2, default`);
+		root.style.setProperty('--cursor-outline', outline);
 		const budget = Math.max((prefs.leftOpen ? minLibraryWidth : 0) + (prefs.rightOpen ? 155 : 0), ($('app').clientWidth || window.innerWidth) - 250);
 		const lw = prefs.leftOpen ? prefs.left : 0;
 		const rw = prefs.rightOpen ? prefs.right : 0;
@@ -819,6 +850,8 @@ export function attachChrome(api) {
 	}
 	function appearance() {
 		const rgb = ['R', 'G', 'B'];
+		const colors = prefs.colors[prefs.theme];
+		const currentColor = () => colors[role] ?? contrastInk(colors.paper);
 		bodyPrefs.innerHTML = `<div class="pref-line"><h2>外观与主题</h2><div class="pref-segment" aria-label="主题">${
 			[['light', 'sun', '浅色'], ['dark', 'moon', '深色']].map(([id, glyph, name]) =>
 				`<button data-palette="${id}" aria-pressed="${prefs.theme === id}">${icon(glyph)}${name}</button>`).join('')}</div></div>
@@ -828,9 +861,11 @@ export function attachChrome(api) {
 				<circle cx="367" cy="64" r="15" stroke="var(--sel)" stroke-width="2.5" fill="var(--sel)" fill-opacity=".08"/>
 				<path d="M378 53L411 20H545" stroke="var(--dim)" fill="none"/><text class="mono" x="418" y="16" fill="var(--dim)">Ø${sampleLength(6)}</text>
 				<path stroke="var(--axisX)" d="M34 99h24M58 99l-6-3v6z" fill="var(--axisX)"/><path stroke="var(--axisY)" fill="var(--axisY)" d="M34 75v24M34 75l-3 6h6z"/>
+				<g transform="translate(478 56)" fill="var(--cursorInk)" stroke="var(--cursor-outline)" stroke-width="2" paint-order="stroke" stroke-linejoin="round"><path d="${crosshair}"/><path transform="translate(43 5)" d="${arrow}"/></g>
 			</svg>
 			<h3>界面与图元颜色</h3><div class="pref-swatches">${Object.entries(roleNames).map(([id, name]) =>
-				`<button data-role="${id}" aria-pressed="${id === role}" title="调整${name}颜色"><i style="background:var(--${id})"></i>${name}</button>`).join('')}</div>
+				`<button data-role="${id}" aria-pressed="${id === role}" title="调整${name}颜色"><i style="background:var(--${id})"></i>${name}</button>`).join('')}
+				<label class="pref-check"><input id="autoCursor" type="checkbox" ${checked(!colors.cursorInk)}>根据画布自动切换黑白光标</label></div>
 			<div class="pref-picker"><b>${roleNames[role]}</b><input id="wheel" type="color" aria-label="${roleNames[role]}色盘"><span id="hex" class="mono"></span>
 			<div class="pref-rgb">${rgb.map(k => `<label>${k}<input class="mono" id="rgb${k}" type="number" min="0" max="255" step="1" required></label>`).join('')}</div></div>`;
 		function shade(hex, fromRGB) {
@@ -840,12 +875,19 @@ export function attachChrome(api) {
 				rgb.forEach((k, i) => { $(`rgb${k}`).value = Number.parseInt(hex.slice(1 + 2 * i, 3 + 2 * i), 16); });
 		}
 		function useColor(hex, fromRGB = false) {
-			prefs.colors[prefs.theme][role] = hex;
+			colors[role] = hex;
+			if (role === 'cursorInk')
+				$('autoCursor').checked = !hex;
 			applyStyle();
 			draw();
-			shade(hex, fromRGB);
+			shade(currentColor(), fromRGB);
 		}
-		shade(prefs.colors[prefs.theme][role]);
+		shade(currentColor());
+		$('autoCursor').onchange = (e) => {
+			colors.cursorInk = e.target.checked ? null : contrastInk(colors.paper);
+			applyStyle();
+			shade(currentColor());
+		};
 		$('wheel').oninput = e => useColor(e.target.value);
 		for (const k of rgb) {
 			const input = $(`rgb${k}`);
@@ -856,7 +898,7 @@ export function attachChrome(api) {
 			};
 			input.onblur = () => {
 				if (!input.validity.valid && input.isConnected)
-					shade(prefs.colors[prefs.theme][role]);
+					shade(currentColor());
 			};
 		}
 	}

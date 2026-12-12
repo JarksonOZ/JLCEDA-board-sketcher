@@ -16,9 +16,11 @@ import {
 	variants,
 	wrapTextRotation,
 } from './commands.js';
+import { locksForRound, problems, solveEdit, validateDerivedGeometry } from './constraint-review.js';
 import { detachGeometry, dissolveGeometry, independentMove, insertBlock, makeGroup, relocateSketch, repairDimension, repairRelation, replaceGeometry, shadeContours, sketchStroke } from './draft-tools.js';
 import { curveDomain, equationSymbols, sketchExpression } from './equations.js';
 import { bindFullscreen, legacyViewport } from './fullscreen.js';
+import { planDefinition } from './fully-define.js';
 import { applyGeometryParameters, geometryParameters, parameterDisplay, readParameter } from './geometry-parameters.js';
 /* global eda */
 import {
@@ -59,6 +61,7 @@ import { relationTools, renderPanel, setSectionOpen } from './inspector.js';
 import { loadNative } from './native.js';
 import { drawNumericEntity, numericDrawingFields, numericFamilies } from './numeric-drawing.js';
 import { layers, pcbOutputs, textLayer } from './pcb-layers.js';
+import { reviewConstraints } from './repair-dialog.js';
 import {
 	activateSheet,
 	addSheet,
@@ -84,6 +87,7 @@ import {
 	dimensionTypes,
 	dimNames,
 	ends,
+	entityMobility,
 	makeDimension,
 	measure,
 	rad,
@@ -159,6 +163,8 @@ function trimGeometry() {
 }
 let space = false;
 let previewDoc = null;
+let motionCache;
+let repairPreview = null;
 let zoom = 1;
 let center = xy(32, 19);
 const current = () => previewDoc || w.d;
@@ -289,6 +295,8 @@ function logFailure(error) {
 	fail(error);
 }
 function fail(error) {
+	if (error?.review)
+		return showRepair(error.review, error.message);
 	if (error?.conflicts) {
 		const ids = error.conflicts;
 		const refs = ids.flatMap(id => w.d.constraints.find(c => c.id === id)?.refs || []);
@@ -424,18 +432,15 @@ function accept(d, result, nextSelection, tag, { recordHistory = true } = {}) {
 	render();
 	say(tag);
 }
-function change(tag, fn, { select = null, move = null, verify = null } = {}) {
+function change(tag, fn, { select = null, move = null, verify = null, review = false } = {}) {
 	if (!ready || placing)
 		throw new Error('请等待当前操作完成');
 	const d = copy(w.d);
 	const result = fn(d);
-	const health = solveModel(d, move, native);
+	const health = review ? solveEdit(d, w.health, [result].flat(), native, w.d) : solveModel(d, move, native);
 	if (verify)
 		verify(d);
-	for (const e of Object.values(d.entities).filter(item => item.kind === 'equation'))
-		curvePieces(d, e, 0.004);
-	if (d.patterns.length)
-		outlines(d, true);
+	validateDerivedGeometry(d);
 	accept(d, health, typeof select === 'function' ? select(result) : select, tag);
 	return result;
 }
@@ -518,9 +523,12 @@ function defaults() {
 	};
 }
 function resetTool(id, sel = w.sel) {
+	w.definition = null;
 	w.conflicts = [];
 	w.issue = '';
 	w.tool = id;
+	if (id !== 'select' && !relationTools.includes(id))
+		w.motionOpen = false;
 	w.sel = sel;
 	w.referenceSelection = [];
 	w.textEditing = null;
@@ -584,6 +592,13 @@ function begin(id, preset = recentVariants.get(id)) {
 		id,
 		id === 'select' || drawingTools.includes(id) ? [] : geometryRefs(),
 	);
+	if (id === 'fullyDefine') {
+		w.sel = selectedEntities();
+		w.f.defineScope = w.sel.length ? 'selection' : 'all';
+		w.f.defineMode = 'smart';
+		w.f.defineDatum = 'O';
+		ui.prefs.rightOpen = true;
+	}
 	if (id === 'variables')
 		w.f.variables = w.d.variables || '';
 	if (id === 'insertBlock')
@@ -712,11 +727,41 @@ function referenceView() {
 	}
 	return referenceCache;
 }
+function scheduleDefinition() {
+	const { defineMode: mode, defineScope: scope, defineDatum: datum } = w.f;
+	const selection = selectedEntities();
+	const key = [scope, mode, datum, ...selection].join('/');
+	if (w.definition?.doc === w.d && w.definition.key === key)
+		return;
+	const request = { doc: w.d, key };
+	w.definition = request;
+	const stale = () => w.definition !== request || w.tool !== 'fullyDefine' || request.doc !== w.d;
+	setTimeout(async () => {
+		if (stale())
+			return;
+		try {
+			request.plan = await planDefinition(request.doc, { scope, mode, datum, selection, offset: 26 / view().s }, native, stale);
+		}
+		catch (error) {
+			request.error = error.message;
+		}
+		if (!stale()) {
+			panel();
+			draw();
+		}
+	}, 0);
+}
 function panel() {
+	if (w.tool === 'fullyDefine' && ready)
+		scheduleDefinition();
 	w.cmds = ui.cmds;
 	$('inspectorTitle').textContent = w.tool === 'select' ? '属性' : ui.cmds[w.tool].name;
 	const references = w.referenceSelection.map(key => referenceView().references.get(key)).filter(Boolean);
 	const health = sheetVisible(w.d) ? w.health : { redundant: [] };
+	const target = sheetVisible(w.d) && w.sel.length === 1 && (w.tool === 'select' || relationTools.includes(w.tool)) ? geometryRefs()[0] : null;
+	if (target && (motionCache?.doc !== w.d || motionCache.id !== target))
+		motionCache = { doc: w.d, id: target, motion: entityMobility(w.d, target) };
+	w.mobility = target ? motionCache.motion : null;
 	renderPanel(detail, { ...w, health, d: canvasSketch(w.d), references, dimensionDecimals: ui.prefs.dimensionDecimals });
 	for (const item of detail.querySelectorAll('[data-act^="pick-"]')) {
 		item.classList.toggle('has-error', [...(w.conflicts || []), ...(w.geometryIssue?.ids || [])].includes(item.dataset.act.slice(5)));
@@ -750,14 +795,15 @@ function render() {
 	stateBadge.textContent
 		= w.issue
 			|| (notes.length
-				? `过定义 · ${notes.join('，')}`
+				? `过定义 · ${w.health.dof} 自由度 · ${notes.join('，')}`
 				: !Object.keys(w.d.entities).length
 						? '空草图'
 						: w.health.dof
 							? `欠定义 · ${w.health.dof} 自由度`
 							: '完全定义');
 	stateBadge.dataset.state = sketchState();
-	stateBadge.title = stateBadge.textContent;
+	stateBadge.title = `${stateBadge.textContent} · 点击查看约束诊断`;
+	stateBadge.setAttribute('aria-expanded', String(!!w.motionOpen));
 	$('solverMode').textContent = w.health.backend ?? '';
 	$('solverMode').title = w.health.detail ? `使用补充求解的约束 ${w.health.detail}` : '几何约束求解器';
 	$('solverMode').setAttribute('aria-label', `${$('solverMode').textContent} ${w.health.detail ?? ''}`);
@@ -953,11 +999,27 @@ function checkSketchContours() {
 function draw() {
 	if (!ui)
 		return;
-	const d = canvasSketch(dimensionEdit?.preview || current());
+	if (repairPreview) {
+		const { d, result, refs } = repairPreview;
+		drawScene(canvas, view(), d, { ...ui.prefs, dimensions: true }, {
+			selection: refs,
+			conflicts: repairPreview.error ? refs : [],
+			fullyDefined: new Set(result.fullyDefined),
+			overDefined: new Set(),
+			previous: w.d,
+			picks: [],
+		});
+		return;
+	}
+	const definition = w.tool === 'fullyDefine' && w.definition?.doc === w.d ? w.definition.plan : null;
+	const d = canvasSketch(definition?.d || dimensionEdit?.preview || current());
 	const v = view();
 	if (!drag) {
 		let picked = null;
-		if (pointerRaw && !altHeld && ui.prefs.snapEnabled) {
+		if (pointerRaw && w.special === 'defineDatum') {
+			picked = nearestSketchPoint(d, pointerRaw, 9 / v.s);
+		}
+		else if (pointerRaw && !altHeld && ui.prefs.snapEnabled) {
 			if (snappingNow())
 				picked = snap(pointerRaw);
 			else if (w.tool !== 'dim' && !overDimension && pointPickTools.has(w.tool))
@@ -970,10 +1032,13 @@ function draw() {
 			cursor = snapMark || pointerRaw;
 	}
 	const textFields = w.tool === 'text' ? w.f : w.textEditing?.fields;
-	const health = drag?.stats || w.health;
+	const health = definition?.health || drag?.stats || w.health;
 	const redundant = new Set([...(health.redundant || []), ...(health.partiallyRedundant || [])]);
+	const related = d.constraints.filter(c => w.sel.includes(c.id)).flatMap(c => c.refs);
+	const previewSelection = definition && w.f.defineScope === 'loop' ? definition.ids : w.sel;
 	const ctx = {
-		selection: [...w.sel, ...(textFields?.textPath || [])],
+		selection: [...previewSelection, ...related, ...(textFields?.textPath || []), ...(definition?.added.map(c => c.id) || [])],
+		motion: w.motionOpen && !drag && !dimensionEdit ? w.mobility?.points : null,
 		sheetReferences: referenceView().references,
 		referenceSelection: w.referenceSelection,
 		selectReferences: w.tool === 'convert',
@@ -1084,7 +1149,7 @@ function draw() {
 			}
 			catch { /* Keep the last valid appearance while the user types. */ }
 		}
-		drawScene(canvas, v, scene, ui.prefs, ctx);
+		drawScene(canvas, v, scene, definition ? { ...ui.prefs, dimensions: true } : ui.prefs, ctx);
 		if (dimensionEdit)
 			positionDimensionEditor();
 		$('zoom').textContent = `${Math.round(zoom * 100)}%`;
@@ -1196,7 +1261,8 @@ function updateDimension(id, text, reference) {
 		}
 		if (!reference && formula === null)
 			setDimensionValue(d, constraint, value);
-	});
+		return constraint;
+	}, { review: !reference });
 }
 const formatDimensionInput = (number, suffix) => `${number}${suffix && suffix !== '°' ? ' ' : ''}${suffix}`;
 function closeDimensionEditor(focus = false) {
@@ -1269,6 +1335,10 @@ dimensionEditor.addEventListener('submit', (e) => {
 		canvas.focus({ preventScroll: true });
 	}
 	catch (error) {
+		if (error.review) {
+			closeDimensionEditor();
+			return fail(error);
+		}
 		dimensionEditError.textContent = error.message;
 		dimensionEditError.hidden = false;
 		dimensionEditValue.setAttribute('aria-invalid', 'true');
@@ -1473,7 +1543,7 @@ function createDim(anchor, defaultType) {
 		const old = d.constraints.find(k => k.id === w.repair);
 		Object.assign(old, c, { dangling: false });
 		return old;
-	});
+	}, { review: !w.f.reference });
 	ui.prefs.dimensions = true;
 	ui.storePrefs();
 	resetTool('select', [made.id]);
@@ -1532,6 +1602,18 @@ function apply() {
 	const { tool, variant } = w;
 	const ids = selectedEntities();
 	const refs = geometryRefs();
+	if (tool === 'fullyDefine') {
+		const plan = w.definition?.plan;
+		if (!ready || placing || w.special || !plan?.added.length || plan.after || w.definition.doc !== w.d)
+			throw new Error('请先完成定义预览');
+		resetTool('select', []);
+		if (plan.added.some(c => c.dimension)) {
+			ui.prefs.dimensions = true;
+			ui.storePrefs();
+		}
+		accept(plan.d, plan.health, [], `已完全定义 ${plan.ids.length} 个实体 · 新增 ${plan.added.length} 项`);
+		return;
+	}
 	if (tool === 'replace') {
 		if (ids.length !== 2)
 			throw new Error('依次选择旧实体和新实体');
@@ -1780,7 +1862,63 @@ function relation(type) {
 	) {
 		throw new Error('该关系已存在');
 	}
-	change(`已添加${relationNames[type]}`, d => createRelation(d, type, refs));
+	change(`已添加${relationNames[type]}`, d => createRelation(d, type, refs), { review: true });
+}
+function showRepair(review, message) {
+	const original = w.d;
+	reviewConstraints({
+		original,
+		health: w.health,
+		...review,
+		message,
+		native,
+		offset: 30 / view().s,
+		preview(option, refs) {
+			repairPreview = refs
+				? {
+						d: option?.d || original,
+						result: option?.result || w.health,
+						refs: [...new Set([...refs, ...(option?.refs || [])])],
+						error: !option,
+					}
+				: null;
+			try {
+				draw();
+			}
+			catch (error) {
+				repairPreview = null;
+				throw error;
+			}
+		},
+		commit(option) {
+			guard(() => {
+				if (placing || !ready || w.d !== original)
+					throw new Error('草图已改变，请重新诊断');
+				const ids = review.ids.filter(id => option.d.constraints.some(c => c.id === id));
+				change('已应用约束修复', d => Object.assign(d, option.d), { select: ids.length ? ids : option.refs });
+				if (option.d.constraints.some(c => c.dimension && !original.constraints.some(item => item.id === c.id))) {
+					ui.prefs.dimensions = true;
+					ui.storePrefs();
+				}
+				resetTool('select', w.sel);
+				render();
+			});
+		},
+	});
+}
+function toggleMotion() {
+	if (!ready || placing || !sheetVisible(w.d))
+		return;
+	w.motionOpen = !w.motionOpen;
+	if (w.motionOpen) {
+		ui.prefs.rightOpen = true;
+		setSectionOpen('过定义 · 诊断', true);
+	}
+	render();
+	if (w.motionOpen) {
+		$('inspectorPropertiesTab').click();
+		$('inspectorProperties').scrollTop = 0;
+	}
 }
 function activeTextFields() {
 	if (w.tool === 'text')
@@ -1841,6 +1979,18 @@ function textAction(id) {
 	draw();
 }
 function act(id, event = null) {
+	if (id === 'fullyDefine')
+		return begin(id);
+	if (id === 'defineDatum' || id === 'defineOrigin' || id === 'recalculateDefinition') {
+		w.special = id === 'defineDatum' && !w.special ? id : '';
+		if (id === 'defineOrigin')
+			w.f.defineDatum = 'O';
+		if (id === 'recalculateDefinition')
+			w.definition = null;
+		panel();
+		draw();
+		return;
+	}
 	if (id.startsWith('repairRelation-'))
 		return change('已修复关系引用', d => repairRelation(d, id.slice(15)));
 	if (id.startsWith('discardRelation-')) {
@@ -1964,11 +2114,35 @@ function act(id, event = null) {
 		return;
 	if (id.startsWith('rel-'))
 		return relation(id.slice(4));
+	if (id === 'motion')
+		return toggleMotion();
+	if (id === 'reviewConstraints')
+		return showRepair({ pending: w.d, ids: [], hits: problems(w.health) }, '过定义 · 预览修复方案');
+	if (id.startsWith('unlock-')) {
+		const fixed = w.d.constraints.find(c => c.id === id.slice(7) && c.type === 'fix' && !c.internal && !c.sketchReference);
+		if (fixed)
+			change('已解除固定', d => erase(d, [fixed.id]));
+		return;
+	}
+	if (id.startsWith('lockPoint-'))
+		return change('已固定定义点', d => createRelation(d, 'fix', [id.slice(10)]), { review: true });
+	if (id.startsWith('round-')) {
+		const tag = { 'round-center': '已固定圆心', 'round-radius': '已锁定半径', 'round-both': '已固定圆心和半径' }[id];
+		const added = change(tag, d => locksForRound(d, geometryRefs()[0], id.slice(6), 30 / view().s), { review: true });
+		if (added.some(c => c.dimension)) {
+			ui.prefs.dimensions = true;
+			ui.storePrefs();
+			render();
+		}
+		return;
+	}
 	if (id.startsWith('pick-')) {
 		if (!sheetVisible(w.d))
 			return;
 		const picked = id.slice(5);
 		const toggle = !!(event?.ctrlKey || event?.metaKey);
+		if (w.tool === 'fullyDefine' && w.d.entities[picked])
+			return setSelection(picked, toggle && w.f.defineScope !== 'loop');
 		const ids = event?.shiftKey ? loopMembers(w.d, picked) : [picked];
 		if (toggle) {
 			if (w.tool !== 'select')
@@ -2224,6 +2398,16 @@ function act(id, event = null) {
 function special(q, hit, alt) {
 	const f = w.f;
 	const which = w.special;
+	if (which === 'defineDatum') {
+		const p = nearestSketchPoint(w.d, q, 9 / view().s);
+		if (!p)
+			throw new Error('请靠近一个已有的定义点');
+		f.defineDatum = p.ref;
+		w.special = '';
+		panel();
+		draw();
+		return;
+	}
 	if (which === 'calibratePicture') {
 		w.picks.push(q);
 		if (w.picks.length === 2) {
@@ -2318,6 +2502,11 @@ function clickModel(q, hit, dim, event, reference) {
 	}
 	if (w.special)
 		return special(q, hit, event.altKey);
+	if (w.tool === 'fullyDefine') {
+		if (w.d.entities[hit])
+			setSelection(hit, w.f.defineScope === 'selection');
+		return;
+	}
 	if (drawingTools.includes(w.tool)) {
 		const p = event.altKey ? q : localPick(snap(q));
 		return addPick(p);
@@ -2609,7 +2798,7 @@ function movePointer(e, altKey = e.altKey) {
 				draw();
 				return;
 			}
-			if (!snappingNow() && !pointPickTools.has(w.tool) && w.tool !== 'extend') {
+			if (!snappingNow() && !pointPickTools.has(w.tool) && w.tool !== 'extend' && w.special !== 'defineDatum') {
 				showCoords();
 				return;
 			}
@@ -3093,6 +3282,12 @@ function controlChange(e) {
 		return;
 	w.f[k] = input.type === 'checkbox' ? input.checked : input.value;
 	w.f.entered[k] = true;
+	if (k === 'defineScope' || k === 'defineMode') {
+		w.special = '';
+		if (w.f.defineMode === 'quick')
+			w.f.defineDatum = 'O';
+		panel();
+	}
 	if (k === 'angle')
 		w.f.axisRef = null;
 	if (k === 'angle2')
@@ -3309,6 +3504,7 @@ for (const [id, key, val] of [
 		render();
 	};
 }
+$('dof').onclick = () => guard(toggleMotion);
 $('units').onchange = e =>
 	guard(() => {
 		const u = e.target.value;
@@ -3485,6 +3681,7 @@ window.addEventListener('keydown', (e) => {
 	const historyKey = mod && ['z', 'y'].includes(key) && !e.altKey && !e.isComposing;
 	if (
 		$('prefs').open
+		|| $('constraintReview')?.open
 		|| $('dialogSheetName').open
 		|| $('dialogFontName').open
 		|| $('dialogSheetDelete').open
@@ -3611,6 +3808,10 @@ window.addEventListener('keydown', (e) => {
 			w.special = '';
 			w.picks = [];
 			render();
+			return;
+		}
+		if (w.tool === 'fullyDefine') {
+			begin('select');
 			return;
 		}
 		if (w.tool === 'select' && w.sel.length) {
