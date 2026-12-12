@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>板框草图</title>
+<link rel="stylesheet" href="/iframe/style.css">
+<script src="/iframe/app.js" defer></script>
+</head>
+<body>
+<svg aria-hidden="true" width="0" height="0" style="position:absolute"><defs id="icons"></defs></svg>
+<div id="app">
+  <header class="head">
+    <span class="product-mark" data-icon="board"></span><span class="product">板框草图</span>
+    <span class="crumb"><span class="slash">/</span><span id="documentName">PCB</span></span>
+    <span class="spring"></span>
+    <button class="ghost-icon" id="undo" disabled title="撤销 (Ctrl+Z)" aria-label="撤销" data-icon="undo"></button><button class="ghost-icon" id="redo" disabled title="重做 (Ctrl+Y)" aria-label="重做" data-icon="redo"></button>
+    <span class="sep"></span>
+    <div class="theme-pair"><button data-theme-choice="light" title="浅色" aria-label="浅色" data-icon="sun"></button><button data-theme-choice="dark" title="深色" aria-label="深色" data-icon="moon"></button></div>
+    <button class="ghost-icon" id="fullscreen" disabled aria-label="全屏草图" aria-pressed="false" title="全屏草图 (F11)" data-icon="fullscreen"></button>
+    <span class="sep"></span>
+    <button class="ghost-icon" id="settings" aria-label="设置" title="设置" data-icon="settings"></button>
+  </header>
+  <div class="bar layer-bar" id="layerBar" role="toolbar" aria-label="常用工具与当前上下文">
+    <div class="quick-list" id="quickTools"></div>
+    <button class="ghost-icon" id="quickEdit" title="编辑顶部工具栏" aria-label="编辑顶部工具栏" data-icon="grip"></button>
+    <span class="sep"></span>
+    <div class="ctx">
+      <div class="sheet-picker"><button class="ghost-icon" id="sheetVisibility" type="button" title="显示或隐藏当前草图" aria-label="显示或隐藏当前草图" data-icon="eye"></button><button class="sheet-open-btn" id="sheetPicker" type="button" popovertarget="sheetMenu" aria-haspopup="true" title="切换草图"><span id="sheetPickerName">草图 1</span><span class="caret" aria-hidden="true"></span></button></div><button class="ghost-icon" id="newSheet" type="button" title="新建草图" aria-label="新建草图" data-icon="add"></button><button class="ghost-icon" id="deleteSheet" type="button" title="删除当前草图" aria-label="删除当前草图" data-icon="remove"></button><button class="ghost-icon" id="renameSheet" type="button" title="重命名草图" aria-label="重命名草图" data-icon="rename"></button>
+      <span class="sep"></span>
+      <label class="tag" for="drawLayer">层</label><select id="drawLayer" aria-label="绘制层"></select>
+    </div>
+    <span class="sep"></span>
+    <button class="ghost" id="readBoard" disabled title="从当前 PCB 重新读取板框" type="button"><span data-icon="convert"></span><span>读取板框</span></button>
+    <button class="primary" id="place" disabled title="选择草图并放置到当前 PCB" type="button"><span data-icon="board"></span><span>放置草图</span></button>
+  </div>
+  <div id="barGrip" class="grip bar-grip" role="separator" aria-orientation="horizontal" aria-label="顶部工具栏高度" title="拖动调整工具栏高度" tabindex="0"></div>
+  <div id="sheetMenu" popover="auto" role="group" aria-label="各草图显隐"></div>
+<div id="sheetRowMenu" popover="manual" role="menu" aria-label="草图操作"><button type="button" role="menuitem" data-sheet-action="rename">重命名</button><button type="button" role="menuitem" data-sheet-action="delete">删除草图</button></div>
+  <div class="frame">
+    <nav class="pane" id="library" aria-label="工具箱">
+      <div class="pane-title"><span class="spring"></span><span class="actions"><button id="sideEdit" class="ghost-icon" title="编辑侧栏工具" aria-label="编辑侧栏工具" data-icon="sliders"></button><button id="hideLeft" class="ghost-icon" title="收起工具箱" aria-label="收起工具箱" data-icon="collapse"></button></span></div>
+      <div id="families"></div>
+    </nav>
+    <div class="split" id="leftGrip" role="separator" aria-orientation="vertical" aria-label="工具箱宽度" title="拖动调整工具箱宽度" tabindex="0"></div>
+    <main class="stage" id="stage">
+      <svg id="drawing" role="application" tabindex="0" aria-label="板框草图，X 向右，Y 向上"></svg>
+      <form id="dimensionEditor" aria-label="编辑标注尺寸" hidden>
+        <div class="dimension-entry"><span id="dimensionEditSymbol" aria-hidden="true" hidden></span><input id="dimensionEditValue" aria-label="尺寸数值" aria-describedby="dimensionEditError" autocomplete="off" spellcheck="false"><button type="submit" class="compact sm" aria-label="应用尺寸" title="应用尺寸 (Enter)" data-icon="check"></button><button type="button" id="dimensionEditCancel" class="compact sm" aria-label="取消尺寸编辑" title="取消 (Esc)" data-icon="close"></button></div>
+        <input id="dimensionRuler" type="range" min="-100" max="100" value="0" aria-label="拖动调整尺寸" title="拖动调整尺寸，按 Enter 确认">
+        <div id="dimensionEditError" role="alert" hidden></div>
+      </form>
+      <div class="stage-topright"><button id="showRight" class="restore-right ghost-icon" title="展开属性" aria-label="展开属性" data-icon="collapse" hidden></button><div class="canvas-actions"><button class="compact sm" id="locateOrigin" title="定位原点" aria-label="定位原点" data-icon="cursor"></button><button class="compact sm" id="fit" title="适合窗口 (F)" aria-label="适合窗口" data-icon="fit"></button><button class="compact sm" id="grid" title="网格" aria-label="网格" data-icon="grid"></button><button class="compact sm" id="dimVis" title="显示已创建的尺寸" aria-label="显示已创建的尺寸" data-icon="dim"></button></div></div>
+      <button id="showLeft" class="restore-left ghost-icon" title="展开工具箱" aria-label="展开工具箱" data-icon="expand" hidden></button>
+    </main>
+    <div class="split" id="rightGrip" role="separator" aria-orientation="vertical" aria-label="属性栏宽度" title="拖动调整属性栏宽度" tabindex="0"></div>
+    <aside class="pane inspect" id="inspector"><div class="pane-title"><strong id="inspectorTitle">属性</strong><span class="spring"></span><button id="hideRight" class="ghost-icon" title="收起属性" aria-label="收起属性" data-icon="expand"></button></div><div id="detail" class="inspect-body"></div></aside>
+  </div>
+  <footer class="status"><span id="dof" class="badge" role="status"></span><span id="hint" class="state"></span><span class="spring"></span><div id="snapGroup" class="snap-group"><button id="snapToggle" aria-pressed="true" title="切换对象捕捉 (F3)"><span data-icon="magnet"></span>捕捉</button><button id="snapMenu" aria-label="捕捉选项" aria-expanded="false" aria-controls="snapOptions" title="捕捉选项">▴</button><fieldset id="snapOptions" hidden><legend>对象捕捉</legend></fieldset></div><span class="sep"></span><span class="coords" id="coords"><span>X</span> <b id="coordX">—</b> <span>Y</span> <b id="coordY">—</b></span><span class="sep"></span><span class="zoom mono" id="zoom">100%</span><select id="units" aria-label="草图单位"><option>dm</option><option selected>mm</option><option>m</option><option>inch</option><option>mil</option></select><span id="solverMode" class="solver-mode"></span></footer>
+</div>
+<div id="entityMenu" role="menu" hidden><button id="contextComb" role="menuitem" type="button" hidden>显示曲率梳</button><button id="contextDelete" role="menuitem" type="button">删除</button></div>
+<div id="variantMenu" popover="auto" role="group" aria-label="工具绘制方式"></div>
+<dialog id="prefs"><div class="modal-head"><strong>设置</strong><span class="spring"></span><button class="compact sm" id="closePrefs" aria-label="取消设置" data-icon="close"></button></div>
+  <nav class="tabs" aria-label="设置分类"><button data-tab="colors">外观</button><button data-tab="tools">工具栏</button><button data-tab="view">视图</button><button data-tab="shortcuts">快捷键</button></nav>
+  <div id="prefsBody" class="modal-body"></div>
+  <div class="modal-foot"><button class="standard" id="resetPrefs">恢复本页默认</button><span class="spring"></span><button class="standard" id="cancelPrefs">取消</button><button class="confirm" id="savePrefs">保存设置</button></div>
+</dialog>
+<dialog id="dialogSheetName"><form method="dialog"><label>草图名称 <input id="sheetNameInput" required maxlength="60" autocomplete="off"></label><div class="buttons"><button class="standard" type="button" id="cancelSheetName">取消</button><button class="confirm" value="save">保存</button></div></form></dialog>
+<dialog id="dialogFontName"><form method="dialog"><label>字体名称 <input id="fontNameInput" required maxlength="80" autocomplete="off" placeholder="例如 思源黑体 CN"></label><p class="section-text">名称需与系统里安装的字体名一致，添加后会出现在嘉立创 EDA 的字体列表中。</p><div class="buttons"><button class="standard" type="button" id="cancelFontName">取消</button><button class="confirm" value="save">添加</button></div></form></dialog>
+<dialog id="dialogSheetDelete"><form method="dialog"><strong>删除草图</strong><p>将删除「<span id="sheetDeleteName"></span>」及其中全部几何、尺寸与关系，其他草图中引用它的几何会标记为失效。此操作可以撤销。</p><div class="buttons"><button class="standard" type="button" id="cancelSheetDelete">取消</button><button class="confirm" value="delete">删除</button></div></form></dialog>
+<dialog id="dialogPlacement"><strong>放置草图</strong><label class="field" for="placementSheet">草图<select id="placementSheet"></select></label><p id="placementBody"></p><label class="checkline"><input type="checkbox" id="locatePlacement" checked>放置后显示图层并定位</label><div class="buttons"><button class="standard" id="cancelPlace">取消</button><button class="confirm" id="confirmPlace">放置到 PCB</button></div></dialog>
+<dialog id="dialogRead"><strong>从 PCB 读取板框</strong><p>从当前 PCB 更新本草图的板框。独立图层上的丝印、文本等会保留。可撤销此次读取。</p><div class="buttons"><button class="standard" id="cancelRead">取消</button><button class="confirm" id="confirmRead">读取板框</button></div></dialog>
+</body>
+</html>

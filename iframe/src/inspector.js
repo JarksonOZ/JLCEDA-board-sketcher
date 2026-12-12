@@ -1,0 +1,617 @@
+import { dimensionInputValue, dimensionUnit, dimText, radialStyles } from './canvas.js';
+import { clicksRequired, drawingTools, variants } from './commands.js';
+import { geometryParameters, parameterDisplay, readParameter } from './geometry-parameters.js';
+import { numericDrawingFields, numericFamilies, numericFieldKey, numericFieldValue } from './numeric-drawing.js';
+import { layers, textLayer } from './pcb-layers.js';
+import { fixedSketchDecimal } from './precision.js';
+import { sheetId, sheetName, sheets } from './sheets.js';
+import {
+	applicable,
+	dimensionTypes,
+	dimNames,
+	radians,
+	relationNames,
+} from './solver.js';
+import { vectorFonts } from './text-fonts.js';
+import { textAlignments, textEditorFields, textParameterType } from './text-layout.js';
+
+function esc(v) {
+	return String(v ?? '').replace(
+		/[&<>"']/g,
+		c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', '\'': '&#39;' })[c],
+	);
+}
+const collapsedSections = new Set();
+function sectionKey(title) {
+	return String(title).replace(/\s*·\s*\d+$/, '');
+}
+function section(title, body) {
+	// SolidWorks-style PropertyManager: every block is a collapsible title bar, and the
+	// collapsed state survives the panel being rebuilt on each selection change.
+	const key = sectionKey(title);
+	const open = collapsedSections.has(key) ? '' : ' open';
+	return `<details class="section" data-section="${esc(key)}"${open}><summary>${title}</summary><div class="section-body">${body}</div></details>`;
+}
+export function setSectionOpen(key, open) {
+	if (open)
+		collapsedSections.delete(key);
+	else
+		collapsedSections.add(key);
+}
+function field(k, title, val) {
+	return `<label class="field"><span>${title}</span><input data-field="${k}" value="${esc(val)}" autocomplete="off"></label>`;
+}
+function choice(k, title, options, val) {
+	return `<label class="field"><span>${title}</span><select data-field="${k}">${options.map(([id, name]) => `<option value="${esc(id)}" ${String(id) === String(val) ? 'selected' : ''}>${esc(name)}</option>`).join('')}</select></label>`;
+}
+function check(k, title, v) {
+	return `<label class="checkline"><input type="checkbox" data-field="${k}" ${v ? 'checked' : ''}>${title}</label>`;
+}
+function btn(id, name, primary = false) {
+	const glyph = id.startsWith('rel-') ? `<svg class="ico" aria-hidden="true"><use href="#i-${id.slice(4)}"/></svg>` : '';
+	return `<button type="button" data-act="${id}" class="${primary ? 'confirm' : 'standard'}">${glyph}${name}</button>`;
+}
+const buttons = (...items) => `<div class="buttons">${items.join('')}</div>`;
+const splineDegrees = [['0', 'Bézier'], ['3', '3 阶 B 样条'], ['5', '5 阶 B 样条'], ['7', '7 阶 B 样条']];
+const weights = (count, value) => Array.from({ length: count }, (_, i) => field(`splineWeight-${i}`, `控制点 ${i + 1} 权重`, value(i))).join('');
+const combKinds = ['spline', 'circle', 'arc', 'ellipse', 'ellipseArc', 'conic'];
+function displayParameter(value, unit, type, decimals) {
+	if (!type || decimals == null || !String(value ?? '').trim())
+		return value;
+	try {
+		return parameterDisplay(readParameter(value, unit, type), unit, type, decimals);
+	}
+	catch {
+		return value;
+	}
+}
+function textControls(d, values, editing, w) {
+	const key = id => editing ? `edit${id[0].toUpperCase()}${id.slice(1)}` : id;
+	const f = (id, title) => field(key(id), title, values.entered?.[id]
+		? values[id]
+		: displayParameter(values[id], values.textUnit, textParameterType(id), w.dimensionDecimals));
+	const c = (id, title) => check(key(id), title, values[id]);
+	const options = (id, title, list) => choice(key(id), title, list, values[id]);
+	const textarea = (id, title, rows) => `<label class="field text-area"><span>${title}</span><textarea rows="${rows}" data-field="${key(id)}" spellcheck="false">${esc(values[id])}</textarea></label>`;
+	const vector = values.textMode === 'outline';
+	let html = section('草图文字', textarea('text', '内容', 3)
+		+ options('textMode', 'PCB 输出', [['native', '原生文字'], ['outline', '轮廓填充']])
+		+ options('textUnit', '长度单位', [['mm', 'mm'], ['mil', 'mil']])
+		+ f('textAngle', '旋转角 °') + options('textAlign', '对齐基准', textAlignments));
+	if (vector) {
+		const fonts = vectorFonts();
+		if (!fonts.some(([id]) => id === values.textFace))
+			fonts.push([values.textFace, '未导入的字体']);
+		html += section('字形与排版', `${options('textFace', '轮廓字体', fonts)
+		+ buttons(btn('textImportFont', '导入字体文件…'))
+		}<input type="file" id="sketchTextFontFile" accept=".ttf,.otf,.woff" hidden>${
+			f('textHeight', '字高')}${f('textWidth', '字宽比例 %')}${f('textSpacing', '字距比例 %')}${f('textLineSpacing', '行距比例 %')
+		}${c('textBold', '整段加粗')}${c('textItalic', '整段斜体')}${f('textCharAngle', '字符旋转 °')
+		}${c('textMirror', '水平翻转')}${c('textFlipY', '垂直翻转')
+		}${buttons(btn('textRunBold', '选区粗体'), btn('textRunItalic', '选区斜体'), btn('textRunRotate', '选区旋转'))
+		}${values.textRich ? c('textRich', '解析字符样式') : ''}`);
+		const ids = values.textPath;
+		html += section('文字路径', buttons(w.special === 'textPath' ? btn('textPathDone', '完成选取', true) : btn('textPathPick', '拾取连续实体'), ...(ids.length ? [btn('textPathClear', '清除')] : []))
+		+ (ids.length
+			? `<div class="section-text">${ids.map(i => esc(name(d, i))).join('、')}</div>
+				${c('textPathReverse', '反向沿路径')}${c('textJustified', '沿路径两端对齐')}
+				${f('textAdvance', '沿路径起始偏移')}${f('textBaseline', '基线偏移')}`
+			: ''));
+	}
+	else {
+		const known = w.nativeFonts.includes(values.textFont);
+		html += section('字体与丝印', `<label class="field"><span>字体名称</span><select data-field="${key('textFont')}">${
+			[...(known ? [] : [[values.textFont, `${values.textFont}（未在 EDA 中配置）`]]), ...w.nativeFonts.map(font => [font, font])]
+				.map(([id, label]) => `<option value="${esc(id)}" ${String(id) === String(values.textFont) ? 'selected' : ''}>${esc(label)}</option>`)
+				.join('')
+		}</select></label>${
+			buttons(btn('addFontName', '添加字体…'), btn('refreshFonts', '刷新列表'))}${
+			f('textHeight', '字高')}${f('textLineWidth', '线宽（留空自动）')}${c('textMirror', '水平镜像')
+		}${c('textReverse', 'PCB 反相')}${values.textReverse ? f('textExpansion', '反相扩展量') : ''}
+		<div class="section-text">字体列表来自嘉立创 EDA 已配置的字体。要使用本机字体，请先点「添加字体…」按系统字体名登记，或改用轮廓填充模式并导入字体文件。</div>`);
+	}
+	html += section('关联属性', c('textLinked', '解析属性引用')
+	+ buttons(btn('textLinkPcb', '插入 PCB 名称'), btn('textLinkSheet', '插入草图名称'), btn('textLinkCustom', '插入自定义属性'))
+	+ (values.textLinked ? textarea('textProperties', '每行填写 属性名=值', 2) : ''));
+	if (editing)
+		html += buttons(btn('textCcw', '逆时针 90°'), btn('textCw', '顺时针 90°'), btn('applyText', '更新文本', true));
+	else if (vector && values.textPath.length && w.special !== 'textPath')
+		html += buttons(btn('textPlaceAlongPath', '创建路径文字', true));
+	return html;
+}
+const shapes = {
+	point: '点',
+	text: '文本',
+	line: '直线',
+	circle: '圆',
+	arc: '圆弧',
+	slot: '直槽',
+	arcslot: '圆弧槽',
+	polygon: '正多边形',
+	ellipse: '椭圆',
+	ellipseArc: '椭圆弧',
+	parabola: '抛物线',
+	conic: '圆锥曲线',
+	equation: '方程曲线',
+	spline: '样条',
+	polar: '圆周阵列',
+	linear: '线性阵列',
+	offset: '偏移',
+};
+function name(d, id) {
+	if (id === 'O')
+		return '原点';
+	const e = d.entities[id] || d.patterns.find(k => k.id === id);
+	const c = d.constraints.find(k => k.id === id);
+	return (
+		`${(e
+			? shapes[e.kind]
+			: c
+				? dimNames[c.type] || relationNames[c.type] || '关系'
+				: d.points[id]
+					? '定义点'
+					: '对象') || '对象'
+		} ${
+			id.slice(1)}`
+	);
+}
+const relationTools = ['relations', 'hv', ...Object.keys(relationNames)];
+const fieldLengths = new Set(['x', 'y', 'cx', 'cy', 'pitch', 'pitch2', 'length', 'second', 'dx', 'dy', 'pictureWidth']);
+function renderPanel(root, w) {
+	const { d, tool, sel, f, variant, picks } = w;
+	const fmt = v => parameterDisplay(v, d.unit, 'length', w.dimensionDecimals);
+	const fieldF = (k, title) => field(k, title, f.entered[k]
+		? f[k]
+		: displayParameter(f[k], d.unit, title.endsWith('°') ? 'angle' : fieldLengths.has(k) ? 'length' : null, w.dimensionDecimals));
+	const checkF = (k, title) => check(k, title, f[k]);
+	const chooseF = (k, title, opts) => choice(k, title, opts, f[k]);
+	const ids = sel.filter(id => d.entities[id] || d.points[id]);
+	const chips = sel.length
+		? `<div class="chips">${
+			sel.map(id => `<span class="chip"><button type="button" class="chip-name" data-act="only-${id}" title="只保留此项">${esc(name(d, id))}</button><button type="button" class="chip-remove" data-act="unpick-${id}" aria-label="从选择中移除${esc(name(d, id))}" title="移除">×</button></span>`).join('')
+		}</div>${
+			sel.length > 1 ? buttons(btn('invertSelection', '反选'), btn('clearSelection', '取消选择')) : ''}`
+		: '<div class="section-text">请在草图中选择</div>';
+	const dim = d.constraints.find(c => c.id === sel[0] && c.dimension && !c.internal);
+	const k = sel.length === 1 ? d.patterns.find(k => k.id === sel[0]) : null;
+	const e = sel.length === 1 ? d.entities[sel[0]] : null;
+	const link = e && d.constraints.find(c => c.sketchReference && c.refs[0] === e.id);
+	const options = applicable(d, ids);
+	const rels = options.filter(
+		o =>
+			tool === 'relations'
+			|| tool === 'select'
+			|| { hv: ['horizontal', 'vertical'], coincident: ['coincident'] }[tool]?.includes(o.type)
+			|| o.type === tool,
+	);
+	const relationSection = rels.length
+		? section('添加关系', buttons(...rels.map(o => btn(`rel-${o.type}`, relationNames[o.type]))))
+		: '';
+	const listItem = (id, text, pressed = null) =>
+		`<div class="item"><button class="standard" data-act="pick-${id}"${pressed === null ? '' : ` aria-pressed="${pressed}"`}>${esc(text)}</button><button class="standard rem" data-act="drop-${id}" aria-label="删除${esc(text)}" title="删除">×</button></div>`;
+	let s = '';
+	const partial = w.health?.partiallyRedundant || [];
+	const redundant = (w.health?.redundant || []).filter(id => !partial.includes(id));
+	if (redundant.length || partial.length) {
+		const rows = [...redundant, ...partial].map((id) => {
+			const title = esc(name(d, id));
+			const action = partial.includes(id)
+				? '<span class="short">部分冗余</span>'
+				: `<button class="standard rem" data-act="forget-${id}" aria-label="放弃${title}" title="放弃">×</button>`;
+			return `<div class="item"><button class="standard" data-act="pick-${id}">${title}</button>${action}</div>`;
+		});
+		s += section(
+			'过定义 · 诊断',
+			`<div class="section-text">点选关系定位，逐项核对后再移除。${partial.length ? '部分冗余的关系仍限制几何，请保留并检查相关尺寸。' : ''}</div>${rows.join('')}`,
+		);
+	}
+	const variantsList = variants[tool] || [];
+	if (variantsList.length) {
+		s += section(
+			'绘制方式',
+			choice(
+				'variant',
+				'方式',
+				variantsList.map((v, i) => [i, v]),
+				variant,
+			),
+		);
+	}
+	if (drawingTools.includes(tool)) {
+		if (tool === 'text') {
+			s += textControls(d, f, false, w);
+		}
+		if (tool === 'polygon')
+			s += section('多边形', fieldF('sides', '边数'));
+		if (tool === 'spline' && variant) {
+			s += section('样式样条', `${chooseF('splineDegree', '曲线类型', splineDegrees)
+			+ checkF('splineRational', '有理样条')
+			}<div data-spline-weights ${f.splineRational ? '' : 'hidden'}>${weights(picks.length, i => f[`splineWeight-${i}`] ?? 1)}</div>`);
+		}
+		if (tool === 'conic')
+			s += section('形状', fieldF('rho', '形状参数 ρ'));
+		if (tool === 'rect')
+			s += section('构造线', chooseF('rectGuides', '中心线', [['none', '无'], ['corners', '连接对角'], ['midpoints', '连接对边中点']]));
+		if (tool === 'slot' && variant < 2)
+			s += section('长度基准', chooseF('slotLength', '按', [['centers', '圆心距'], ['overall', '总长']]));
+		if (numericFamilies.includes(tool)) {
+			const prescribed = numericDrawingFields(tool, variant, picks, f);
+			s += section('参数绘制', prescribed.map(spec =>
+				field(numericFieldKey(tool, spec.key), spec.label, numericFieldValue(spec, f, d.unit, w.dimensionDecimals))).join('')
+			+ buttons(btn(tool === 'ellipse' ? 'exactEllipse' : 'drawNumeric', '按参数绘制', true)));
+		}
+		if (['arc', 'ellipse', 'slot'].includes(tool))
+			s += section('方向', checkF('clockwise', '顺时针'));
+		if (tool !== 'text' || f.textMode !== 'outline' || !f.textPath.length) {
+			s += section(
+				tool === 'parabola'
+					? ['焦点', '顶点', '范围起点', '范围终点'][picks.length] || '定义点'
+					: tool === 'conic'
+						? ['起点', '终点', '切线交点'][picks.length] || '定义点'
+						: picks.length === 0 && ['line', 'construction'].includes(tool) && variant === 2 ? '中点' : '定义点',
+				`<div class="section-text">${picks.length} / ${tool === 'spline' ? '…' : clicksRequired(tool, variant)}</div>${
+					fieldF('x', 'X')
+				}${fieldF('y', 'Y')
+				}${buttons(btn('coord', '输入点', true))}`,
+			);
+		}
+		if (picks.length && ['line', 'construction'].includes(tool)) {
+			s += section(
+				'极坐标',
+				fieldF('length', variant === 2 ? '总长度' : '长度') + fieldF('angle', '角度 °') + buttons(btn('length', '确定端点')),
+			);
+		}
+		if (tool === 'spline' && picks.length >= 2)
+			s += buttons(btn('finish', '完成样条', true));
+		s += section(
+			'选项',
+			checkF('infer', '自动几何关系')
+			+ (tool !== 'construction' && tool !== 'point' ? checkF('construction', '构造几何') : ''),
+		);
+	}
+	else if (tool === 'variables') {
+		const ids = d.constraints.filter(c => c.dimension && !c.reference && !c.dangling && !c.internal)
+			.map(c => `${c.id}  ${dimText(d, c, w.dimensionDecimals)}`);
+		s += section('变量', `<label class="field text-area"><span>每行一个 名称=公式</span><textarea data-field="variables" rows="6" spellcheck="false">${esc(f.variables)}</textarea></label>${
+			ids.length ? `<div class="section-text">${ids.map(esc).join('<br>')}</div>` : ''
+		}${buttons(btn('apply', '应用方程', true), btn('cancel', '取消'))}`);
+	}
+	else if (tool === 'picture') {
+		const pictures = d.pictures || [];
+		s += section('草图图片', `${buttons(btn('importPicture', '导入图片', true))
+		}<input type="file" id="sketchPictureFile" accept="image/png,image/jpeg,image/webp,image/gif" hidden>${
+			pictures.length ? chooseF('pictureId', '图片', pictures.map(pic => [pic.id, pic.name])) : ''}`);
+		if (f.pictureId) {
+			s += section('定位与校准', fieldF('cx', '左下角 X') + fieldF('cy', '左下角 Y') + fieldF('pictureWidth', '宽度')
+			+ fieldF('angle', '旋转 °') + fieldF('pictureOpacity', '不透明度 %') + checkF('pictureVisible', '可见')
+			+ buttons(btn('calibratePicture', '拾取校准点'))
+			+ (picks.length === 2 ? fieldF('length', '实际距离') : '')
+			+ buttons(btn('apply', '更新图片', true), btn('deletePicture', '删除图片')));
+		}
+	}
+	else if (tool === 'ink') {
+		s += section('笔迹转换', chooseF('inkMode', '输出', [['auto', '自动识别'], ['guide', '构造笔迹'], ['spline', '样条'], ['line', '直线'], ['circle', '圆'], ['arc', '圆弧'], ['polyline', '折线']])
+		+ checkF('construction', '构造几何'));
+	}
+	else if (['path', 'block', 'insertBlock', 'dissolve', 'replace', 'modifySketch', 'noSolveMove', 'detach'].includes(tool)) {
+		if (!['insertBlock', 'modifySketch'].includes(tool))
+			s += section('选择对象', chips);
+		if (tool === 'path' || tool === 'block')
+			s += section('组合', fieldF('groupName', '名称'));
+		if (tool === 'insertBlock')
+			s += section('草图块', chooseF('groupId', '来源', (d.groups || []).filter(g => g.kind === 'block').map(g => [g.id, g.name])) + fieldF('scale', '比例'));
+		if (['block', 'insertBlock', 'modifySketch'].includes(tool))
+			s += section('基点', fieldF('cx', 'X') + fieldF('cy', 'Y') + btn('center', '在画布拾取'));
+		if (tool === 'modifySketch' || tool === 'noSolveMove')
+			s += section('平移', fieldF('dx', 'ΔX') + fieldF('dy', 'ΔY'));
+		if (tool === 'modifySketch' || tool === 'insertBlock')
+			s += section('旋转', fieldF('angle', '角度 °'));
+		if (tool === 'noSolveMove')
+			s += section('跨选区关系', chooseF('freeCopy', '处理方式', [['false', '解除关系并移动'], ['true', '保留原实体并复制']]));
+		if (tool === 'replace')
+			s += section('旧实体', checkF('keepOld', '保留为构造几何'));
+		s += buttons(btn('apply', '确定', true), btn('cancel', '取消'));
+	}
+	else if (tool === 'equation') {
+		s += section('方程', (variant ? fieldF('formulaX', 'x(t)') : '')
+		+ fieldF('formulaY', variant ? 'y(t)' : 'y(x)') + fieldF('domainStart', '区间起值') + fieldF('domainEnd', '区间终值'));
+		s += section('定位', fieldF('cx', '原点 X') + fieldF('cy', '原点 Y') + fieldF('angle', 'X 轴方向 °')
+		+ checkF('construction', '构造几何') + buttons(btn('apply', w.editing ? '更新曲线' : '绘制曲线', true)));
+	}
+	else if (tool === 'segment') {
+		s += section('选择曲线', chips) + section('等分', fieldF('n', '等分数') + checkF('segmentPoints', '生成草图点')
+		+ buttons(btn('apply', '等分', true)));
+	}
+	else if (tool === 'linear' || tool === 'polar' || tool === 'offset') {
+		s += section('种子实体', chips);
+		if (tool === 'linear') {
+			s += section(
+				'方向一',
+				fieldF('n', '实例数')
+				+ fieldF('pitch', '间距')
+				+ fieldF('angle', '方向角 °')
+				+ btn('axis1', '拾取方向线')
+				+ checkF('reverse', '反向'),
+			);
+			s += section(
+				'方向二',
+				checkF('two', '启用方向二')
+				+ (f.two
+					? fieldF('n2', '实例数')
+					+ fieldF('pitch2', '间距')
+					+ fieldF('angle2', '方向角 °')
+					+ btn('axis2', '拾取方向线')
+					+ checkF('reverse2', '反向')
+					: ''),
+			);
+		}
+		if (tool === 'polar') {
+			s += section(
+				'旋转中心',
+				fieldF('cx', 'X')
+				+ fieldF('cy', 'Y')
+				+ buttons(btn('center', '在画布拾取'), btn('origin', '模型原点')),
+			);
+			s += section(
+				'分布',
+				fieldF('n', '实例数')
+				+ chooseF('stepMode', '方式', [
+					['total', '总角度等分'],
+					['step', '逐例角间距'],
+				])
+				+ fieldF('span', f.stepMode === 'step' ? '角间距 °' : '总角度 °')
+				+ checkF('reverse', '反向'),
+			);
+		}
+		if (tool === 'offset') {
+			s += section(
+				'偏移',
+				fieldF('pitch', '有符号距离')
+				+ checkF('two', '双向偏移')
+				+ (f.two
+					? chooseF('cap', '端部', [
+							['none', '开放'],
+							['line', '直线封端'],
+							['round', '圆弧封端'],
+						])
+					: ''),
+			);
+		}
+		else {
+			s += section(
+				'跳过实例',
+				fieldF('skip', tool === 'linear' ? '列,行' : '序号') + buttons(btn('skip', '在预览中点选')),
+			);
+		}
+		s += buttons(btn('apply', w.editing ? '更新' : '创建', true), btn('cancel', '取消'));
+	}
+	else if (tool === 'dim') {
+		const types = dimensionTypes(d, ids);
+		const type = types.includes(f.dimType) ? f.dimType : types[0];
+		s += section('选择对象', chips);
+		if (types.length) {
+			s += section(
+				'尺寸',
+				choice('dimType', '类型', [['', '随落点判断'], ...types.map(t => [t, dimNames[t]])], f.dimType)
+				+ (radialStyles[type] ? choice('radialStyle', '标注样式', radialStyles[type], f.radialStyle) : '')
+				+ checkF('reference', '参考尺寸')
+				+ fieldF('dimValue', radians(type) ? '角度 °' : '数值')
+				+ buttons(btn('apply', '放置尺寸', true)),
+			);
+		}
+	}
+	else if (tool === 'constructionToggle') {
+		s += section('选择实体', chips + buttons(btn('apply', '互转', true)));
+	}
+	else if (relationTools.includes(tool)) {
+		s += section('选择对象', chips) + relationSection;
+	}
+	else if (tool === 'select') {
+		if (dim?.dangling) {
+			s += section(
+				'尺寸失去引用',
+				`<div class="section-text">${
+					esc(dimNames[dim.type])
+				}  ${
+					esc(dimText(d, dim, w.dimensionDecimals))
+				}</div>${
+					buttons(btn('autoRepair', '自动匹配引用', true), btn('repair', '重新选择引用'), btn('delete', '删除'))}`,
+			);
+		}
+		else if (dim) {
+			s += section(
+				dimNames[dim.type],
+				field(
+					'editDim',
+					dimensionUnit(d, dim) ? `数值 (${dimensionUnit(d, dim)})` : '数值',
+					dim.expression
+						? `=${dim.expression}`
+						: w.dimensionDecimals == null
+							? dimensionInputValue(d, dim)
+							: fixedSketchDecimal(Number(dimensionInputValue(d, dim)), w.dimensionDecimals),
+				)
+				+ (radialStyles[dim.type] ? choice('editRadialStyle', '标注样式', radialStyles[dim.type], dim.radialStyle || '') : '')
+				+ check('editRef', '参考尺寸', dim.reference)
+				+ buttons(btn('applyDim', '更新尺寸', true), btn('delete', '删除')),
+			);
+		}
+		else if (k) {
+			s += section(
+				name(d, k.id),
+				`<div class="section-text">${k.seeds.map(i => esc(name(d, i))).join('、')}</div>${
+					buttons(btn('editPattern', '编辑参数', true), btn('delete', '删除'))}`,
+			);
+		}
+		else if (ids.length) {
+			s += section('所选对象', chips);
+			if (link) {
+				const source = sheets(d).find(sheet => sheetId(sheet) === link.sketchReference.sheet);
+				const caption = link.broken ? '源几何已失效，保留最近一次的形状。' : `引用 ${source ? sheetName(source) : '其他草图'}`;
+				s += section('草图关联', `<div class="section-text">${esc(caption)}</div>${buttons(btn('unlinkSketch', '解除关联'))}`);
+			}
+			const objects = ids.map(id => d.entities[id]).filter(Boolean);
+			if (objects.length) {
+				const keys = Object.entries(layers).filter(([key]) => !objects.some(o => o.kind === 'text') || textLayer(key));
+				const current = objects[0].layer || 'board';
+				const mixed = objects.some(o => (o.layer || 'board') !== current);
+				s += section('PCB 图层', choice('entityLayer', '输出层', mixed ? [['', '多个图层'], ...keys] : keys, mixed ? '' : current));
+			}
+			if (e?.kind === 'text') {
+				s += textControls(d, w.textEditing?.id === e.id ? w.textEditing.fields : textEditorFields(d, e), true, w);
+				if (e.textStyle?.mode === 'outline')
+					s += buttons(btn('dissolveGroup', '解散文字轮廓'));
+			}
+			const pointEntity = e?.kind === 'point' || (e?.kind === 'text' && !e.textStyle?.path?.length);
+			const onlyPoint = ids.length === 1 && (d.points[ids[0]] || (pointEntity && d.points[e.p[0]]));
+			if (onlyPoint) {
+				s += section(
+					'位置',
+					field('pointX', 'X', fmt(onlyPoint.x))
+					+ field('pointY', 'Y', fmt(onlyPoint.y))
+					+ (ids[0] !== 'O' ? buttons(btn('applyPoint', '更新位置')) : ''),
+				);
+			}
+			if (e && combKinds.includes(e.kind)) {
+				s += section('曲率梳', buttons(btn('toggleComb', e.comb ? '隐藏曲率梳' : '显示曲率梳'))
+				+ (e.comb
+					? field('combScale', '比例', e.comb.scale) + field('combDensity', '密度', e.comb.density)
+					+ buttons(btn('applyComb', '更新曲率梳'))
+					: ''));
+			}
+			if (e?.kind === 'spline' && e.style === 'control' && !link) {
+				s += section('样式样条', `${choice('editSplineDegree', '曲线类型', splineDegrees, e.degree ?? 0)
+				+ check('editSplineRational', '有理样条', !!e.weights)
+				}<div data-spline-weights ${e.weights ? '' : 'hidden'}>${weights(e.p.length, i => e.weights?.[i] ?? 1)}</div>${
+					check('editSplineLocal', '局部编辑', e.localEdit)
+				}${buttons(btn('applySpline', '更新样条', true))}`);
+			}
+			if (e?.kind === 'spline' && e.style !== 'control' && !link) {
+				const n = e.p.length - 1;
+				s += section('端点与连续性', (!e.handles ? buttons(btn('tangents', '编辑端点切线')) : '')
+				+ check('splineContinuous', '保持内部曲率连续', e.curvatureContinuous)
+				+ field('startCurvature', '起点曲率 1/mm', e.curvatures?.[0] ?? '')
+				+ field('endCurvature', '终点曲率 1/mm', e.curvatures?.[n] ?? '')
+				+ buttons(btn('applyCurvature', '更新曲率'))
+				+ (e.handles
+					? buttons(btn('reverseStartTangent', '反转起点切线'), btn('reverseEndTangent', '反转终点切线'), btn('flipStartTangent', '翻转起点切线'), btn('flipEndTangent', '翻转终点切线'), btn('resetTangents', '重置端点切线'))
+					: ''));
+			}
+			if (e?.kind === 'equation')
+				s += buttons(btn('editEquation', '编辑方程'));
+			if (e?.source)
+				s += section('几何来源', `<div class="section-text">PCB 图元 ${esc(e.source)} · 独立副本</div>`);
+			const parameters = e && geometryParameters(d, e);
+			if (parameters && !link) {
+				s += section(parameters.title, parameters.fields.map(({ key, label, value, type }) => field(
+					e.kind === 'circle' && key === 'radius' ? 'radius' : `geom-${key}`,
+					label,
+					parameterDisplay(value, d.unit, type, w.dimensionDecimals),
+				)).join('')
+				+ (parameters.summary ? `<p class="section-text">${esc(parameters.summary)}</p>` : '')
+				+ buttons(btn(e.kind === 'circle' ? 'applyRadius' : 'applyGeometry', '更新参数', true)));
+			}
+			s
+				+= buttons(btn('smart', '智能尺寸'), btn('toggleConstruction', '构造 / 轮廓'), btn('delete', '删除'))
+					+ relationSection;
+		}
+	}
+	else if (tool === 'dynamicMirror') {
+		s += section('镜像轴', `<div class="section-text">在画布中选择直线或中心线。</div>${buttons(btn('cancel', '取消'))}`);
+	}
+	else if (tool === 'convert') {
+		const references = w.references.map(({ sheet, group }) => `${sheetName(sheet)} · ${name(sheet, group.e.id)}`);
+		s += section('转换来源', references.length
+			? `<div class="section-text">${references.map(esc).join('、')}</div>`
+			: chips);
+		s += section('当前草图', checkF('projectConstruction', '关联几何设为构造几何')
+		+ buttons(btn('apply', references.length ? '建立关联' : '复制为构造几何', true), btn('cancel', '取消')));
+		s += buttons(btn('convertHost', '转换 PCB 中的选择'));
+	}
+	else {
+		s += section('选择对象', chips);
+		if (tool === 'fillet' || tool === 'chamfer') {
+			s += section(
+				'参数',
+				fieldF('length', tool === 'fillet' ? '半径' : '距离一')
+				+ (tool === 'chamfer' && variant === 1
+					? fieldF('second', '距离二')
+					: tool === 'chamfer' && variant === 2
+						? fieldF('angle', '角度 °')
+						: ''),
+			);
+		}
+		if (['move', 'copy', 'stretch'].includes(tool))
+			s += section('位移', fieldF('dx', 'ΔX') + fieldF('dy', 'ΔY') + buttons(btn('base', '拾取基点和目标')));
+		if (['rotate', 'scale'].includes(tool)) {
+			s += section(
+				'变换',
+				fieldF('cx', '中心 X')
+				+ fieldF('cy', '中心 Y')
+				+ btn('center', '拾取中心')
+				+ (tool === 'rotate' ? fieldF('angle', '角度 °') : fieldF('scale', '比例')),
+			);
+		}
+		if (tool === 'mirror') {
+			s += section(
+				'镜像轴',
+				`<div class="section-text">${f.axis ? esc(name(d, f.axis)) : '请选择直线或中心线'}</div>${
+					buttons(btn('axis', '拾取镜像轴'))}`,
+			);
+		}
+		if (!['extend', 'split'].includes(tool) && (tool !== 'trim' || variant === 2))
+			s += buttons(btn('apply', '确定', true), btn('cancel', '取消'));
+	}
+	if (tool === 'trim' && variant !== 2)
+		s += section('剪裁选项', checkF('protectConstruction', '保留现有构造线') + checkF('keepAsConstruction', '剪掉的部分转为构造线'));
+	if (w.issue && tool === 'dim' && !f.reference)
+		s += section('尺寸冲突', buttons(btn('makeReference', '改为参考尺寸')));
+	const relevant = d.constraints.filter(
+		c =>
+			!c.internal
+			&& (sel.includes(c.id)
+				|| c.refs.some(id => sel.includes(id))
+				|| (!sel.length && ['select', 'relations'].includes(tool))),
+	);
+	if (relevant.length) {
+		s += section(
+			'尺寸与关系',
+			relevant
+				.map(c =>
+					listItem(
+						c.id,
+						(dimNames[c.type] || relationNames[c.type] || '中心关系')
+						+ (c.dimension ? `  ${dimText(d, c, w.dimensionDecimals)}` : '')
+						+ (c.dangling ? ' · 引用失效' : partial.includes(c.id) ? ' · 部分冗余' : redundant.includes(c.id) ? ' · 冗余' : ''),
+					),
+				)
+				.join(''),
+		);
+	}
+	if (tool === 'select' && d.patterns.length && !k)
+		s += section('阵列与偏移', d.patterns.map(k => listItem(k.id, name(d, k.id))).join(''));
+	if (tool === 'select' && d.groups?.length) {
+		const found = d.groups.some(g => g.seeds.some(id => sel.includes(id)));
+		s += section('草图块与路径', d.groups.map(g => buttons(btn(`group-${g.id}`, esc(g.name)))).join('')
+		+ (found ? buttons(btn('dissolveGroup', '解散所选组合')) : ''));
+	}
+	if (['select', 'relations'].includes(tool) && d.repairQueue?.length) {
+		s += section('待修复关系', d.repairQueue.map(c =>
+			`<div class="section-text">${esc(relationNames[c.type] || c.type)} · ${esc(c.id)}</div>${
+				buttons(btn(`repairRelation-${c.id}`, '自动匹配'), btn(`discardRelation-${c.id}`, '忽略'))}`).join(''));
+	}
+	if (tool === 'select') {
+		const entities = Object.values(d.entities);
+		if (entities.length)
+			s += section('草图检查', buttons(btn('checkContours', '检查轮廓是否闭合')));
+		s += section(
+			'草图实体',
+			entities.length
+				? entities.map(e => listItem(e.id, name(d, e.id), sel.includes(e.id))).join('')
+				+ (sel.length > 1 ? buttons(btn('delete', '删除所选')) : '')
+				: '<div class="section-text">选择绘制工具开始草图</div>',
+		);
+	}
+	root.innerHTML = s;
+}
+
+export { name, relationTools, renderPanel };

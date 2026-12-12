@@ -1,0 +1,43 @@
+{
+	"name": "board-sketcher",
+	"uuid": "d6f3c56d90ab4f7fac0005441b3009a8",
+	"displayName": "参数化板框",
+	"description": "嘉立创 EDA 专业版 PCB 的参数化草图工具。支持板框读取与原位替换、智能尺寸、几何约束、阵列、跨草图剪贴和 PCB 图层输出。",
+	"version": "0.0.1",
+	"publisher": "Board Sketcher",
+	"engines": {
+		"eda": "^3.2.0 || ^4.1.0"
+	},
+	"license": "Apache-2.0",
+	"repository": {
+		"type": "github",
+		"url": "https://github.com/JarksonOZ/JLCEDA-board-sketcher"
+	},
+	"categories": "PCB",
+	"keywords": [
+		"PCB",
+		"Board Outline",
+		"Parametric Sketch"
+	],
+	"images": {
+		"logo": "./images/logo.png"
+	},
+	"activationEvents": {},
+	"entry": "./dist/index",
+	"dependentExtensions": {},
+	"headerMenus": {
+		"pcb": [
+			{
+				"id": "board-sketcher",
+				"title": "板框草图",
+				"menuItems": [
+					{
+						"id": "open-board-sketcher",
+						"title": "打开草图",
+						"registerFn": "openBoardSketcher"
+					}
+				]
+			}
+		]
+	}
+}

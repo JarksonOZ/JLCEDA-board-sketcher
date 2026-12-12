@@ -1,0 +1,39 @@
+# Local settings and tools
+/.vscode/
+/.idea/
+/.web-rooter/
+/.npmrc
+.env
+.env.*
+/.sdk-manifest.json
+
+# Dependencies, generated bundles and test output
+/coverage/
+/dist/
+/build/dist/
+/node_modules/
+/.eslintcache
+/iframe/app.js
+/iframe/vendor/
+*.tsbuildinfo
+*.eext
+*.log
+
+# Development plans, design drafts and local verification
+/docs/plans/
+/plans/
+/design-system/
+/work/
+/outputs/
+/screenshots/
+/tmp/
+/test-results/
+/playwright-report/
+/h Board Sketcher*
+
+# Original SDK scaffolding
+/build/create.js
+/README.en.md
+/README.ja.md
+/README.ru.md
+/README.zh-Hant.md
