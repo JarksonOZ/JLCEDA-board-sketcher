@@ -6,6 +6,12 @@
 
 ## 功能演示
 
+**读取板框、修改圆角并放回 PCB。** 在嘉立创 EDA 专业版 4.1.128 中，打开「高级 → 板框草图 → 打开草图」，点「读取板框」。本例中只有一个矩形，按 Ctrl+A 全选四条边，点「圆角」，把半径设为 `15 mm` 并确认。
+
+检查轮廓闭合后，点「放置草图」，核对坐标范围，再点「替换现有外框」。返回 PCB 保存，四个直角变成圆角，板框位置和外形尺寸保持不变。[打开完整操作 GIF（约 24 秒）](https://github.com/JarksonOZ/JLCEDA-board-sketcher/blob/7ec7aeb96fb3fbae262bce81072d86b68a3c6837/screenshots/v0.0.3/pcb-roundtrip.gif)
+
+![嘉立创 EDA 实机操作。从 PCB 读取矩形板框，设置四个 R15 mm 圆角，检查闭合并原位替换，返回 PCB 查看圆角板框和保存成功提示](https://raw.githubusercontent.com/JarksonOZ/JLCEDA-board-sketcher/7ec7aeb96fb3fbae262bce81072d86b68a3c6837/screenshots/v0.0.3/pcb-roundtrip.gif)
+
 **修改中心孔直径。** 双击右下方的 Ø20 mm 标注，输入 `26 mm`，按 Enter。中心孔变大，右侧半径同步从 10 mm 变为 13 mm。安装板外框仍为 **84 × 48 mm**，周围 8 个孔的位置保持不变。
 
 ![双击直径标注将中心孔从 20 mm 改到 26 mm，隐藏尺寸查看轮廓，再撤销修改](https://raw.githubusercontent.com/JarksonOZ/JLCEDA-board-sketcher/d8ad4d838f114037f4dd5e64f2e4032e3a8d28f5/screenshots/v0.0.3/overview.gif)
