@@ -8,19 +8,21 @@
 
 **读取板框、修改圆角并放回 PCB。** 在嘉立创 EDA 专业版 4.1.128 中，打开「高级 → 板框草图 → 打开草图」，点「读取板框」。本例中只有一个矩形，按 Ctrl+A 全选四条边，点「圆角」，把半径设为 `15 mm` 并确认。
 
-检查轮廓闭合后，点「放置草图」，核对坐标范围，再点「替换现有外框」。返回 PCB 保存，四个直角变成圆角，板框位置和外形尺寸保持不变。[打开完整操作 GIF（约 24 秒）](https://github.com/JarksonOZ/JLCEDA-board-sketcher/blob/7ec7aeb96fb3fbae262bce81072d86b68a3c6837/screenshots/v0.0.3/pcb-roundtrip.gif)
+检查轮廓闭合后，点「放置草图」，核对坐标范围，再点「替换现有外框」。返回 PCB 保存，四个直角变成圆角，板框位置和外形尺寸保持不变。
 
-![嘉立创 EDA 实机操作。从 PCB 读取矩形板框，设置四个 R15 mm 圆角，检查闭合并原位替换，返回 PCB 查看圆角板框和保存成功提示](https://raw.githubusercontent.com/JarksonOZ/JLCEDA-board-sketcher/7ec7aeb96fb3fbae262bce81072d86b68a3c6837/screenshots/v0.0.3/pcb-roundtrip.gif)
+![嘉立创 EDA 实机操作。从 PCB 读取矩形板框，设置四个 R15 mm 圆角，检查闭合并原位替换，返回 PCB 查看圆角板框和保存成功提示](images/pcb-roundtrip.gif)
 
 **修改中心孔直径。** 双击右下方的 Ø20 mm 标注，输入 `26 mm`，按 Enter。中心孔变大，右侧半径同步从 10 mm 变为 13 mm。安装板外框仍为 **84 × 48 mm**，周围 8 个孔的位置保持不变。
 
-![双击直径标注将中心孔从 20 mm 改到 26 mm，隐藏尺寸查看轮廓，再撤销修改](https://raw.githubusercontent.com/JarksonOZ/JLCEDA-board-sketcher/d8ad4d838f114037f4dd5e64f2e4032e3a8d28f5/screenshots/v0.0.3/overview.gif)
+![双击直径标注将中心孔从 20 mm 改到 26 mm，隐藏尺寸查看轮廓，再撤销修改](images/overview.gif)
 
-图中的虚线用于定位，不会切穿板材。可打开[安装板尺寸图](https://raw.githubusercontent.com/JarksonOZ/JLCEDA-board-sketcher/27a0d6efaa696c1a7238a24a7b31d899d1dc1550/screenshots/v0.0.3/plate.png)放大查看。
+下图是修改前的安装板。选中中心孔，右侧显示直径 20 mm、半径 10 mm。虚线用于定位，不会切穿板材。
+
+![安装板尺寸图，中心孔与两侧长槽的位置](images/plate.png)
 
 ## 安装与快速开始
 
-在 **高级 → 扩展管理器** 导入 `board-sketcher_v0.0.3.eext`，在「已安装」中启用扩展。打开目标 PCB，选择 **板框草图 → 打开草图**。[GitHub 发布页](https://github.com/JarksonOZ/JLCEDA-board-sketcher/releases) · [官方安装说明](https://prodocs.lceda.cn/cn/api/user-guide/using-extension.html)
+在 **高级 → 扩展管理器** 导入 `board-sketcher_v0.0.3.eext`，在「已安装」中启用扩展。打开目标 PCB，在「高级」菜单或顶部菜单栏中选择 **板框草图 → 打开草图**。[GitHub 发布页](https://github.com/JarksonOZ/JLCEDA-board-sketcher/releases) · [官方安装说明](https://prodocs.lceda.cn/cn/api/user-guide/using-extension.html)
 
 ### 画一个矩形，再用尺寸改宽度
 
@@ -28,21 +30,23 @@
 2. 切回「选择」，在右侧 **草图检查 → 完全定义草图** 中选「整张草图」和「智能定义」。保留默认的自动几何关系时，预览显示自由度从 4 降至 0，点「应用」。
 3. 双击下方的 **30 mm** 标注，输入 `40 mm`，按 Enter。右边线向右移动 10 mm，左下角仍在原点，高度保持 20 mm。可用 Ctrl+Z 撤销、Ctrl+Y 重做。
 
-![操作动图。按参数画矩形，应用完全定义，将宽度从 30 mm 改为 40 mm，再撤销和重做](https://raw.githubusercontent.com/JarksonOZ/JLCEDA-board-sketcher/27a0d6efaa696c1a7238a24a7b31d899d1dc1550/screenshots/v0.0.3/resize.gif)
+![操作动图。按参数画矩形，应用完全定义，将宽度从 30 mm 改为 40 mm，再撤销和重做](images/resize.gif)
 
 ### 沿圆周等分 8 个开口
 
 回到开头的安装板示例。先在 `(0, 17 mm)` 处绘制一个直径 `3.2 mm` 的圆，再点 **圆周阵列** 并选中这个圆。旋转中心选「模型原点」，实例数填 `8`，方式选「总角度等分」，总角度填 `360°`。
 
-![选中顶部小圆，以原点为中心创建 8 个等分开口，检查闭合轮廓并打开放置确认窗口](https://raw.githubusercontent.com/JarksonOZ/JLCEDA-board-sketcher/d8ad4d838f114037f4dd5e64f2e4032e3a8d28f5/screenshots/v0.0.3/polar.gif)
+![选中顶部小圆，以原点为中心创建 8 个等分开口，检查闭合轮廓并打开放置确认窗口](images/polar.gif)
 
-实例数包含原来的圆。[阵列预览](https://raw.githubusercontent.com/JarksonOZ/JLCEDA-board-sketcher/27a0d6efaa696c1a7238a24a7b31d899d1dc1550/screenshots/v0.0.3/pattern.png)中会出现 7 个虚线圆，相邻两圆的圆心角为 45°。点「创建」即可得到整圈 8 个开口。
+实例数包含原来的圆。阵列预览中会出现 7 个虚线圆，相邻两圆的圆心角为 45°。点「创建」即可得到整圈 8 个开口。
+
+![圆周阵列预览，顶部为原始圆，其余 7 个位置以虚线显示](images/pattern.png)
 
 ### 放置前核对轮廓
 
 点 **草图检查 → 检查轮廓是否闭合**，再点 **放置草图**。本例应显示 **1 个外轮廓、15 个内槽**。内槽包括中央圆、8 个阵列圆、四角的 4 个圆和两侧的 2 个长槽。
 
-![放置草图确认窗口。外框的 X 范围为 −42 至 42 mm，Y 范围为 −24 至 24 mm](https://raw.githubusercontent.com/JarksonOZ/JLCEDA-board-sketcher/27a0d6efaa696c1a7238a24a7b31d899d1dc1550/screenshots/v0.0.3/confirm.png)
+![放置草图确认窗口。外框的 X 范围为 −42 至 42 mm，Y 范围为 −24 至 24 mm](images/confirm.png)
 
 坐标范围和内槽数量正确后，点「放置到 PCB」。要修改 PCB 上已有的板框，先用「读取板框」载入原轮廓，放置时再核对替换信息。
 
@@ -52,7 +56,7 @@
 
 **在顶层丝印中引用板框。** 切到「刻度」草图，点「转换实体」，选中「板框」草图的中央圆，点「建立关联」。再点草图列表中「板框」旁的眼睛，隐藏板框后，刻度和关联的构造圆仍然可见。
 
-![切到顶层丝印草图，引用板框中心圆，隐藏再显示板框以核对刻度位置](https://raw.githubusercontent.com/JarksonOZ/JLCEDA-board-sketcher/d8ad4d838f114037f4dd5e64f2e4032e3a8d28f5/screenshots/v0.0.3/layers.gif)
+![切到顶层丝印草图，引用板框中心圆，隐藏再显示板框以核对刻度位置](images/layers.gif)
 
 - 首次打开已有闭合板框的 PCB 会按原坐标载入可编辑外框。再次打开优先恢复本 PCB 的草稿。要采用 PCB 的当前轮廓，点“读取板框”，重新读取可撤销。编辑完成后点“放置草图”，选择草图、核对坐标范围并确认替换。
 - 从顶部的草图选择器新建、切换或重命名草图。「绘制层」可选板框、顶底层丝印、顶底层阻焊、挖槽区域或禁止区域。选中已有实体，可在右侧「PCB 图层」更改输出层。文本可放在丝印或阻焊层，字高支持 mm 和 mil。
@@ -64,7 +68,7 @@
 
 **用两条构造线找中心。** 先连接上下边的中点，再连接左右两孔的圆心。选「圆」，将光标移到两线交叉处，按 Tab 从「中点」切换到「交点」。单击确定圆心，再单击确定半径。
 
-![捕捉边线中点和孔心绘制构造线，按 Tab 选中交点，在交点处画半径 10 mm 的圆](https://raw.githubusercontent.com/JarksonOZ/JLCEDA-board-sketcher/d8ad4d838f114037f4dd5e64f2e4032e3a8d28f5/screenshots/v0.0.3/snap.gif)
+![捕捉边线中点和孔心绘制构造线，按 Tab 选中交点，在交点处画半径 10 mm 的圆](images/snap.gif)
 
 - 绘图时，光标旁会显示捕捉图案与名称。端点为方框，中点为三角，圆心为圆圈，交点为叉号。多个候选重叠时，按 Tab 切换，Shift+Tab 反向切换。按住 Alt 临时绕过捕捉。
 - 底部捕捉选项可切换「关键点与世界轴延长线」。靠近经过端点、中点、圆心或草图点的虚线时，落点自动与关键点同 X 或同 Y。X 轴和 Y 轴可在原点不在视野内时捕捉。「设置 → 绘图与捕捉」可调整 3、5 或 8 像素捕捉范围，默认 5 像素。
@@ -82,16 +86,20 @@
 
 **沿圆弧排布丝印。** 在顶层丝印上输入 `ROTARY SENSOR`，选择「轮廓填充」，把字高设为 `3 mm`。拾取构造圆弧后，将基线偏移设为 `0.8 mm`，预览字形与圆弧的间距，再点「创建路径文字」。
 
-![设置顶层丝印字高，拾取构造圆弧，调整基线偏移并创建弧形文字](https://raw.githubusercontent.com/JarksonOZ/JLCEDA-board-sketcher/d8ad4d838f114037f4dd5e64f2e4032e3a8d28f5/screenshots/v0.0.3/text.gif)
+![设置顶层丝印字高，拾取构造圆弧，调整基线偏移并创建弧形文字](images/text.gif)
 
 - 草图文字有两种 PCB 输出。原生文字可在 PCB 中继续作为文字编辑，字体名称使用嘉立创 EDA 已安装的字体，并支持线宽、九点对齐、镜像和反相。轮廓填充用同一套字形进行草图预览和 PCB 输出，支持 TTF、OTF、WOFF 字体、曲线排字、字宽、字距、行距、翻转、整段及选区样式。
 - 沿曲线排字时，选择「轮廓填充 → 拾取连续实体」，选完点「完成选取」，再点「创建路径文字」。可设置基线和起始偏移、反向、两端对齐。选区旋转按钮插入 30°，可在内容中修改 `[r=30]…[/r]` 的角度。关联属性可插入板名、草图名或 `{{属性名}}`，自定义值按每行 `属性名=值` 保存于当前草图。导入的字形文件保存在本地。
 
 ## 约束与诊断
 
-**圆弧两端已经固定，为什么还可以动？** 两端的位置确定后，圆弧仍能改变弯曲程度。选中圆弧，点底部「欠定义 · 1 自由度」查看可动方向。尝试固定整弧时，插件会提示端点已定位。在[修复预览](https://raw.githubusercontent.com/JarksonOZ/JLCEDA-board-sketcher/27a0d6efaa696c1a7238a24a7b31d899d1dc1550/screenshots/v0.0.3/arc-constraint.png)中选择「用半径尺寸替代固定」，确认「1 → 0 · 无冗余」后点「应用方案」。以后仍可通过半径尺寸调整圆弧。
+**圆弧两端已经固定，为什么还可以动？** 两端的位置确定后，圆弧仍能改变弯曲程度。选中圆弧，点底部「欠定义 · 1 自由度」查看可动方向。尝试固定整弧时，插件会提示端点已定位。
 
-![查看圆弧可动方向，用半径尺寸补足最后一个自由度，撤销并重做修复](https://raw.githubusercontent.com/JarksonOZ/JLCEDA-board-sketcher/d8ad4d838f114037f4dd5e64f2e4032e3a8d28f5/screenshots/v0.0.3/arc-fix.gif)
+![查看圆弧可动方向，用半径尺寸补足最后一个自由度，撤销并重做修复](images/arc-fix.gif)
+
+在修复预览中选择「用半径尺寸替代固定」，确认「1 → 0 · 无冗余」后点「应用方案」。以后仍可通过半径尺寸调整圆弧。
+
+![圆弧约束修复预览，补充半径尺寸后自由度归零](images/arc-constraint.png)
 
 - 选中实体后，在属性栏查看它还剩几个自由度。点击「查看可动方向」或底部的草图状态，查看各点的瞬时可动方向。多个点可能联动，不能将各点的数字相加。未选择实体时，可从未完全定义的实体列表逐个定位。
 - 点击「尺寸与关系 → 完全定义」或「属性 → 草图检查 → 完全定义草图」。未选择时默认处理整张草图，预选实体时默认只处理选区。也能选择「仅欠定义实体」或「指定闭合轮廓」，后者只需点选同层轮廓上的一条边。
@@ -104,11 +112,11 @@
 
 **剪掉拱形板框中间的横线。** 点「检查轮廓是否闭合」定位分叉。切到「剪裁」，等横线高亮后单击，按 Esc 退出并复查。外框、两个圆孔和一个长槽共形成 4 个闭合轮廓。
 
-![检查拱形板框分叉，只剪掉半圆与矩形之间的横线，复查 4 个闭合轮廓](https://raw.githubusercontent.com/JarksonOZ/JLCEDA-board-sketcher/d8ad4d838f114037f4dd5e64f2e4032e3a8d28f5/screenshots/v0.0.3/trim.gif)
+![检查拱形板框分叉，只剪掉半圆与矩形之间的横线，复查 4 个闭合轮廓](images/trim.gif)
 
 **把一对安装孔移到另一张草图。** 在「安装孔」中按 Ctrl+A、Ctrl+X，切到「主板轮廓」后按 Ctrl+V。两孔保留原坐标、Ø8 mm 孔径、40 mm 孔距以及水平和相等关系。按 Ctrl+Z 撤销粘贴，按 Ctrl+Y 重做。
 
-![跨草图剪切和粘贴两个安装孔，保留尺寸与约束，再撤销和重做粘贴](https://raw.githubusercontent.com/JarksonOZ/JLCEDA-board-sketcher/d8ad4d838f114037f4dd5e64f2e4032e3a8d28f5/screenshots/v0.0.3/clipboard.gif)
+![跨草图剪切和粘贴两个安装孔，保留尺寸与约束，再撤销和重做粘贴](images/clipboard.gif)
 
 - 单击选边，Shift+单击选闭合轮廓，Ctrl+单击增减选区，Alt+单击切换重叠实体。按 Ctrl+I 反选。按住 Alt 拖动可临时关闭捕捉。
 - 在“构造线”右下角切换端点、连续和中点三种画法。中点方式先定中心，再定任一端点，长度框输入整条线的长度。顶部“构造/实体”可切换所选几何的构造状态。

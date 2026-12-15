@@ -20,6 +20,11 @@ assert.equal(lock.version, version);
 assert.equal(lock.packages[''].version, version);
 assert.equal(manifest.version, version);
 assert.equal(manifest.name, name);
+assert.match(manifest.name, /^[a-z0-9-]{5,30}$/);
+assert.match(manifest.uuid, /^[a-z0-9]{32}$/);
+assert.ok(manifest.displayName.trim() && manifest.description.trim() && manifest.license.trim());
+assert.ok([manifest.categories].flat().includes('PCB'));
+assert.ok(manifest.repository.type && manifest.repository.url);
 assert.ok(readme.includes(`${manifest.repository.url}/releases`));
 assert.ok(readme.includes(fileName));
 assert.ok(!readme.includes(`v${version}_marketplace.eext`));
@@ -38,6 +43,19 @@ const logo = await archive.file(manifest.images.logo.replace(/^\.\//, '')).async
 assert.ok(logo.length <= 5 * 1024 ** 2);
 assert.equal(logo.readUInt32BE(16), logo.readUInt32BE(20));
 assert.ok(logo.readUInt32BE(16) >= 200);
+
+// The marketplace resolves README images from the package, including linked previews.
+const media = [...readme.matchAll(/(!?)\[[^\]\n]*\]\(([^)\n]+)\)/g)]
+	.filter(([, inline, target]) => inline || /\.(?:gif|png|jpe?g|webp|svg)(?:[?#]|$)/i.test(target));
+assert.ok(media.some(([, inline, target]) => inline && target !== manifest.images.logo.replace(/^\.\//, '')), 'README needs an inline demo');
+for (const [, , target] of media) {
+	assert.match(target, /^images\/[\w.-]+\.(?:gif|png|jpe?g)$/i, 'README images must use package-relative images/ paths');
+	const image = archive.file(target);
+	assert.ok(image, `README image missing from package: ${target}`);
+	const bytes = await image.async('nodebuffer');
+	assert.ok(bytes.length > 0, target);
+	assert.deepEqual(bytes, readFileSync(path.join(root, target)), target);
+}
 
 // Exercise the actual bundled entry against both host API branches.
 const calls = { registrations: 0, windows: [], warnings: [] };
