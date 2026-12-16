@@ -22,8 +22,8 @@ export function locksForRound(d, id, mode, offset) {
 
 export const problems = health => [...new Set([...(health.redundant || []), ...(health.partiallyRedundant || [])])];
 
-// Turning a driver into a reference can invalidate an equation curve even
-// when all remaining solver constraints are consistent.
+// 将驱动尺寸改为参考尺寸后，即使其余约束仍然相容，
+// 依赖该尺寸的方程曲线也可能失效。
 export function validateDerivedGeometry(d) {
 	for (const e of Object.values(d.entities)) {
 		if (e.kind === 'equation')
@@ -33,8 +33,8 @@ export function validateDerivedGeometry(d) {
 		outlines(d, true);
 }
 
-// A solver can flag an older relation instead of the new one. Compare both
-// sets, so unrelated warnings on an imported drawing don't block every edit.
+// 求解器可能把冲突标在旧关系上。比较修改前后的问题集合，
+// 避免导入图纸中无关的历史警告阻碍每次编辑。
 export function solveEdit(d, before, added, native, original) {
 	const pending = copy(d);
 	const ids = added.map(c => c.id);
@@ -42,9 +42,9 @@ export function solveEdit(d, before, added, native, original) {
 		const health = solveModel(d, null, native);
 		const prior = new Set(problems(before));
 		const extra = problems(health).filter(id => !prior.has(id));
-		// On sketches with old redundant rows, PlaneGCS can reassign them to
-		// other parts of the same fix. A new driver on a fully fixed selection
-		// still cannot take away any freedom. Editing an existing value is valid.
+		// 草图已有冗余方程时，PlaneGCS 可能将冗余标记转移到同一固定约束的其他方程上。
+		// 选区已完全固定时，新增驱动尺寸仍无法减少自由度，
+		// 但允许修改已有尺寸的值。
 		if (prior.size && !extra.length && health.dof >= before.dof) {
 			const fixed = new Set(before.fullyDefined);
 			for (const c of added) {
@@ -73,8 +73,8 @@ function asReference(c) {
 	delete c.expression;
 }
 
-// A proposal has to solve independently. Never offer removal of internal links,
-// or a whole partially redundant fix just because one of its rows was redundant.
+// 每个建议都必须能独立求解。保留内部关联，
+// 避免仅因部分方程冗余就建议删除整个固定约束。
 export function repairOptions(original, health, review, native, offset) {
 	const { pending, ids, hits } = review;
 	const current = problems(health);
@@ -91,18 +91,18 @@ export function repairOptions(original, health, review, native, offset) {
 			validateDerivedGeometry(d);
 			options.push({ ...choice, d, result });
 		}
-		catch { /* A candidate that still fails the solver is never shown. */ }
+		catch { /* 隐藏仍然无法求解的候选方案。 */ }
 	}
 	if (selected.length === 1 && selected[0].dimension && !selected[0].reference) {
 		const trial = copy(pending);
-		// An angle edit may already have rotated its second line to seed the solver.
-		// A reference dimension must measure the unchanged sketch.
+		// 编辑角度时，求解前可能已旋转第二条直线来提供初值。
+		// 参考尺寸必须在未修改的草图上测量。
 		trial.points = copy(original.points);
 		trial.entities = copy(original.entities);
 		asReference(trial.constraints.find(c => c.id === ids[0]));
 		test(trial, { action: '改为参考', id: ids[0], refs: targets });
 	}
-	// When the ends are already located, one radial dimension may be enough.
+	// 两端的位置已经确定时，一个半径尺寸可能就够了。
 	const both = selected.length === 2 && selected[0].type === 'fix' && selected[1].type === 'radius';
 	const fixes = both ? [{ ...selected[0], refs: selected[1].refs }] : ids.length ? selected : original.constraints.filter(c => hits.includes(c.id));
 	for (const c of fixes) {
@@ -127,8 +127,8 @@ export function repairOptions(original, health, review, native, offset) {
 			}
 		}
 		else {
-			// A point on a fixed circle needs only one coordinate. Choose the
-			// larger component of its tangent to avoid a singular constraint.
+			// 固定圆上的点只需约束一个坐标。
+			// 选用切向量中绝对值较大分量所对应的坐标，避免约束方程出现奇异性。
 			const p = motion.points.find(p => p.direction);
 			if (!p)
 				continue;
@@ -150,7 +150,7 @@ export function repairOptions(original, health, review, native, offset) {
 	const candidates = original.constraints
 		.filter(c => !ids.includes(c.id) && !c.internal && !c.sketchReference && !c.dangling && !c.reference && (hits.includes(c.id) || c.refs.some(near)))
 		.sort((a, b) => Number(hits.includes(b.id)) - Number(hits.includes(a.id)));
-	// Bound WASM work for large sketches. Only propose one change at a time.
+	// 限制大型草图的 WASM 求解量，每次只建议一项修改。
 	for (const c of candidates.slice(0, 12)) {
 		if (options.length >= 5)
 			break;

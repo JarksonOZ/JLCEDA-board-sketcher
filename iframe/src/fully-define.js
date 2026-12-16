@@ -1,4 +1,4 @@
-import { definitionDimensions } from './auto-dimensions.js';
+import { definitionDimensions, layoutDefinitionDimensions } from './auto-dimensions.js';
 import { inferredRelations } from './auto-relations.js';
 import { problems, validateDerivedGeometry } from './constraint-review.js';
 import { definitionScope } from './definition-scope.js';
@@ -12,7 +12,7 @@ function* locks(d, ids) {
 		for (const p of entityPoints(d.entities[id]))
 			points.add(p);
 	}
-	// An entire entity lock can duplicate an existing radius or endpoint lock.
+	// 固定整个实体可能与已有的半径或端点固定约束重复。
 	for (const id of points) {
 		if (id !== 'O')
 			yield { type: 'fix', refs: [id] };
@@ -27,7 +27,12 @@ function unchanged(original, solved) {
 }
 
 export async function planDefinition(original, options, native, cancelled = () => false) {
-	const { scope = 'all', selection = [], mode = 'smart', datum = 'O', offset = 1 } = options;
+	const { scope = 'all', selection = [], mode = 'smart', datum = 'O', offset = 1, groupAdded = [] } = options;
+	const datumX = mode === 'quick' ? 'O' : options.datumX ?? datum;
+	const datumY = mode === 'quick' ? 'O' : options.datumY ?? datum;
+	const settings = { ...options, datumX, datumY, offset };
+	if (cancelled())
+		return null;
 	const d = copy(original);
 	const initial = solveModel(copy(d), null, native);
 	if (problems(initial).length)
@@ -40,66 +45,102 @@ export async function planDefinition(original, options, native, cancelled = () =
 	const before = mobility(initial);
 	const added = [];
 	let health = initial;
-	if (!ids.length || !before)
+	if ((!ids.length || !before) && !groupAdded.length)
 		return { d, ids, added, health, before, after: before, initial };
-	if (mode !== 'quick' && (!d.points[datum] || !(initial.fullyDefined.includes(datum)
-		|| ids.some(id => entityPoints(d.entities[id]).includes(datum))))) {
-		throw new Error('请选择范围内的定义点或已完全定义的基准点');
+	let fixed = new Set(initial.fullyDefined);
+	for (const id of new Set([datumX, datumY])) {
+		if (!d.points[id] || !(fixed.has(id) || ids.some(e => entityPoints(d.entities[e]).includes(id))))
+			throw new Error('请选择范围内的定义点或已完全定义的基准点');
 	}
 
-	let fixed = new Set(initial.fullyDefined);
-	function attempt({ type, refs, anchor }) {
-		if (refs.every(id => fixed.has(id)))
-			return false;
-		// Keep the original coordinates and constraints byte-for-byte. Only the
-		// new rule from a successful trial is copied into the preview.
+	function attempt(batch) {
+		// 完整保留原坐标和约束。
+		// 仅在试算成功后将新增约束复制到预览中。
 		const trial = copy(d);
-		let constraint;
+		const proposed = [];
 		let result;
 		try {
-			constraint = anchor
-				? rule(trial, type, refs, makeDimension(trial, type, refs, anchor))
-				: createRelation(trial, type, refs);
+			for (const { type, refs, anchor } of batch) {
+				const constraint = anchor
+					? rule(trial, type, refs, makeDimension(trial, type, refs, anchor))
+					: createRelation(trial, type, refs);
+				constraint.autoDefined = true;
+				proposed.push(constraint);
+			}
 			result = solveModel(trial, null, native);
 		}
 		catch {
-			// A candidate can conflict with an existing relation; try the next one.
+			// 候选约束可能与已有关系冲突，继续尝试下一项。
 			return false;
 		}
-		if (result.dof < 0 || result.dof >= health.dof || problems(result).length || !unchanged(original, trial))
+		if (result.dof < 0 || !unchanged(original, trial))
+			return false;
+		// 若整批尺寸都未减少自由度，说明其中没有独立的驱动尺寸。
+		// 直接跳过整批，省去对冗余尺寸的逐项重试。
+		if (result.backend === health.backend && result.dof === health.dof && proposed.every(c => c.dimension))
+			return true;
+		if (health.dof - result.dof < proposed.length || problems(result).length)
 			return false;
 		d.seq = trial.seq;
-		d.constraints.push(constraint);
-		added.push(constraint);
+		d.constraints.push(...proposed);
+		added.push(...proposed);
 		health = result;
 		fixed = new Set(health.fullyDefined);
 		return true;
 	}
 
+	let last = Date.now();
+	const pause = () => Date.now() - last > 40;
 	const phases = [];
-	if (mode === 'smart')
-		phases.push(inferredRelations(d, ids, datum));
+	if (mode === 'smart' || mode === 'parametric')
+		phases.push(inferredRelations(d, ids, datum, settings, pause));
 	if (mode === 'quick')
 		phases.push(locks(d, ids));
-	// For partially constrained objects, only independent residual dimensions
-	// are safe. A blanket fix would duplicate the existing constraints.
-	phases.push(definitionDimensions(d, ids, mode === 'quick' ? 'O' : datum, offset));
-	let last = Date.now();
+	// 对于已有部分约束的对象，只补充约束剩余自由度所需的独立尺寸。
+	// 直接固定整个对象会与已有约束重复。
+	phases.push(definitionDimensions(d, ids, datum, offset, settings));
+	const movable = ({ refs }) => !refs.every(id => fixed.has(id));
+	// 选区较小时，找到第一组能完全定义的约束就停止，
+	// 可省去多余候选项的批量试算和拆分开销。
+	const batchSize = before < 24 ? 1 : 24;
 	for (const candidates of phases) {
-		let accepted;
-		while (health.dof > 0 && !ids.every(id => fixed.has(id))) {
-			if (Date.now() - last > 50) {
+		const pending = [];
+		let done = false;
+		while ((!done || pending.length) && health.dof > 0 && !ids.every(id => fixed.has(id))) {
+			if (pause()) {
 				await new Promise(resolve => setTimeout(resolve, 0));
 				last = Date.now();
 			}
 			if (cancelled())
 				return null;
-			const next = candidates.next(accepted);
-			if (next.done)
-				break;
-			accepted = attempt(next.value);
+			let batch = pending.pop();
+			if (batch) {
+				batch = batch.filter(movable);
+			}
+			else {
+				batch = [];
+				while (batch.length < Math.min(batchSize, health.dof)) {
+					const next = candidates.next();
+					done = next.done;
+					if (done || !next.value)
+						break;
+					if (movable(next.value))
+						batch.push(next.value);
+				}
+			}
+			// 整批失败时从左到右依次重试，即使某条规则冗余，
+			// 也要保持与逐项试算相同的优先顺序。
+			if (batch.length && !attempt(batch) && batch.length > 1) {
+				const mid = Math.floor(batch.length / 2);
+				pending.push(batch.slice(mid), batch.slice(0, mid));
+			}
 		}
 	}
+	if (cancelled())
+		return null;
+	const groupIds = new Set(groupAdded.map(c => c.id));
+	const groupRules = d.constraints.filter(c => groupIds.has(c.id));
+	layoutDefinitionDimensions(d, [...groupRules, ...added], settings);
 	const verified = copy(d);
 	health = solveModel(verified, null, native);
 	validateDerivedGeometry(verified);

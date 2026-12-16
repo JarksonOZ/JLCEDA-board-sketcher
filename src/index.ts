@@ -1,18 +1,21 @@
+import { registerExternalApis } from './external-api';
+
 let menuRegistered = false;
 let menuPending = false;
 
-// The right-click menu API is newer than the rest of the host surface, so it is described
-// locally instead of relying on the ambient enum (which has no runtime value).
+// 右键菜单接口是宿主后续新增的功能，这里直接声明所需类型。
+// 宿主类型声明中的枚举在运行时没有对应的值。
 interface RightClickMenuApi {
 	insertMenuItem: (target: string, item: unknown, position: unknown) => Promise<boolean>;
 }
 
 export async function activate(): Promise<void> {
+	void registerExternalApis(eda);
 	if (menuRegistered || menuPending)
 		return;
 	menuPending = true;
-	// Board outlines are edited on the PCB canvas, so the entry point belongs on its
-	// right-click menu. Hosts without the menu API keep the header menu from extension.json.
+	// 在 PCB 画布的右键菜单中添加板框草图入口。
+	// 不支持右键菜单接口的客户端仍可通过 extension.json 配置的顶部菜单打开草图。
 	try {
 		const menu = (eda as unknown as { pcb_RightClickMenu?: RightClickMenuApi }).pcb_RightClickMenu;
 		menuRegistered = await menu?.insertMenuItem(
@@ -26,7 +29,7 @@ export async function activate(): Promise<void> {
 		) === true;
 	}
 	catch {
-		// Nothing to recover from: the header menu entry still opens the sketcher.
+		// 右键菜单注册失败时，仍可通过顶部菜单打开草图。
 	}
 	finally {
 		menuPending = false;
@@ -34,6 +37,7 @@ export async function activate(): Promise<void> {
 }
 
 export async function openBoardSketcher(): Promise<void> {
+	void registerExternalApis(eda);
 	const document = await eda.dmt_SelectControl.getCurrentDocumentInfo();
 	if (!document || document.documentType !== 3) {
 		eda.sys_Dialog.showInformationMessage('请先打开 PCB 文档', '板框草图');
@@ -50,7 +54,7 @@ export async function openBoardSketcher(): Promise<void> {
 		}
 	}
 	catch {
-		// Some earlier clients expose the viewport API but cannot execute it.
+		// 部分旧版客户端提供了视口接口，但调用时会报错。
 	}
 	try {
 		const opened = await eda.sys_IFrame.openIFrame('/iframe/index.html', width, height, 'board-sketcher', {

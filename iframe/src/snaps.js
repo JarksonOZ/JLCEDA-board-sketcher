@@ -180,7 +180,7 @@ export function snapCandidates(d, q, tol, opts, prev, tool, { held = [], width =
 		}
 	}
 	if (points.length) {
-		// Within a quarter pixel use the same deterministic tie order for preview and click.
+		// 当距离相差不超过四分之一像素时，预览和点击采用相同的优先顺序。
 		const bucket = p => Math.round(p.distance / (tol / 28));
 		points.sort((a, b) => bucket(a) - bucket(b) || rank.indexOf(a.snapType) - rank.indexOf(b.snapType) || a.distance - b.distance);
 		const group = [];

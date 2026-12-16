@@ -119,11 +119,11 @@ function nativeSolve(d, m, move = null) {
 					push('coordinate_y', { p_id: p, y: c.fixed.pts[i].y }, `y${i}`);
 				}
 				if (arc) {
-					// arc_rules already enforces a common radius. Lock the five independent
-					// parameters from the stored snapshot instead of six point coordinates.
+					// arc_rules 已保证两端半径相同。按保存的快照锁定五个独立参数，
+					// 避免重复约束三个点的六个坐标。
 					const [center, start] = c.fixed.pts;
 					const lock = (prop, value) => push('equal', { param1: { o_id: e.id, prop }, param2: value }, prop);
-					// A shared origin endpoint already determines its direction and radius.
+					// 若圆弧端点与原点共用同一点，其方向和半径便已确定。
 					if (e.p[1] !== 'O' && e.p[2] !== 'O')
 						lock('radius', dist(center, start));
 					for (const [i, prop] of [[e.cw ? 2 : 1, 'start_angle'], [e.cw ? 1 : 2, 'end_angle']]) {
@@ -193,7 +193,7 @@ function nativeSolve(d, m, move = null) {
 						push('point_on_line_pl', { p_id: p, l_id: h }, `p${i}`);
 					}
 					else {
-						// Rotating q-p by 90° gives a vector parallel to the mirror axis even when p and q coincide.
+						// 将向量 q − p 旋转 90° 后约束其与镜像轴平行，这种写法也适用于 p 和 q 坐标重合时。
 						const [a, b] = d.entities[h].p;
 						const base = d.points[a];
 						const delta = sub(d.points[q], d.points[p]);
@@ -220,8 +220,8 @@ function nativeSolve(d, m, move = null) {
 					return unsupported(c);
 				const touch = sharedTangentPoint(d, e, f);
 				if (touch) {
-					// With a shared endpoint the distance-to-line formulation has
-					// zero first derivative at tangency. Constrain the radius instead.
+					// 共用端点时，点到直线的距离在相切处的一阶导数为零。
+					// 改用半径约束来处理相切。
 					const radius = `${id}-normal`;
 					primitives.push({ id: radius, type: 'line', p1_id: pb, p2_id: touch });
 					if (e.kind === 'line')
@@ -320,8 +320,8 @@ function nativeSolve(d, m, move = null) {
 		const active = new Set(owners(relations.filter(r => !redundantRows.has(r.id)).map(r => r.id)));
 		const redundant = [];
 		for (const id of owners([...redundantRows])) {
-			// One logical relation can generate multiple solver constraints.
-			// Never recommend removing it if any of its rows are independent.
+			// 一条几何关系可转化为多条求解器约束。
+			// 只要其中一行独立，就不能建议删除整条关系。
 			if (active.has(id))
 				partial.add(id);
 			else if (!partial.has(id))

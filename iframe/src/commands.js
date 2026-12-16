@@ -343,15 +343,16 @@ export function prune(d) {
 	const used = new Set([
 		'O',
 		...Object.values(d.entities).flatMap(entityPoints),
-		...d.constraints.flatMap(c => c.refs.filter(r => d.points[r])),
+		...d.constraints.flatMap(c => c.pasteOrigin ? [] : c.refs.filter(r => d.points[r])),
 		...d.patterns.map(k => k.centerRef).filter(Boolean),
 	]);
+	d.constraints = d.constraints.filter(c => !c.pasteOrigin || used.has(c.refs[0]));
 	for (const id of Object.keys(d.points)) {
 		if (!used.has(id))
 			delete d.points[id];
 	}
 }
-export function erase(d, ids, { keepMissingReferences = true } = {}) {
+export function erase(d, ids, { keepMissingReferences = true, queueAutomatic = true } = {}) {
 	const selected = new Set(ids);
 	const removedPoints = new Set();
 	const referenceHints = new Map([
@@ -398,7 +399,7 @@ export function erase(d, ids, { keepMissingReferences = true } = {}) {
 		if (!keepMissingReferences)
 			return false;
 		if (!c.dimension || c.internal) {
-			if (!c.internal && !c.inferred && c.type !== 'fix' && !c.sketchReference) {
+			if (!c.internal && !c.inferred && c.type !== 'fix' && !c.sketchReference && (queueAutomatic || !c.autoDefined)) {
 				const snap = c.refs.map(ref => referenceHints.get(ref));
 				d.repairQueue = [...(d.repairQueue || []).slice(-127), { ...copy(c), snap }];
 			}
@@ -951,8 +952,8 @@ function resolveCorners(d, ids, mode) {
 		return [];
 	if (curves.length === 2)
 		return [curves];
-	// Find adjacent edges from their actual endpoints, including the closing
-	// pair of a loop and non-consecutive edges selected with a window.
+	// 根据实际端点判断相邻边，既要检查闭合轮廓的首尾两条边，
+	// 也要处理框选时在列表中不连续的边。
 	const endpoints = curves.map((id) => {
 		const e = d.entities[id];
 		if (e.kind !== 'line' && !(mode === 'fillet' && ['arc', 'spline'].includes(e.kind)))

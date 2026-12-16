@@ -1,4 +1,6 @@
-// Early Pro clients can open an IFrame at a given size but cannot resize one already on screen.
+import { shortcutLabel } from './shortcuts.js';
+
+// 早期专业版客户端只支持在打开内嵌窗口时指定尺寸，打开后无法调整大小。
 function legacyViewport(api, host, capture, restore, setBusy) {
 	const expanded = document.documentElement.dataset.expanded === 'true';
 	const myId = expanded ? 'board-sketcher-full' : 'board-sketcher';
@@ -69,7 +71,7 @@ function legacyViewport(api, host, capture, restore, setBusy) {
 			if (r.width > 0 && r.height > 0)
 				Object.assign(app.style, { left: `${r.x}px`, top: `${r.y}px`, width: `${r.width}px`, height: `${r.height}px`, right: 'auto', bottom: 'auto' });
 		}, { threshold: Array.from({ length: 101 }, (_, i) => i / 100) });
-		// Refreshing the observer also detects a small resize within one threshold interval.
+		// 刷新观察器后，也能检测到未跨越阈值的小幅尺寸变化。
 		let io = observe();
 		io.observe(probe);
 		const timer = setInterval(() => {
@@ -106,8 +108,9 @@ function bindFullscreen(button, api, report, legacy) {
 	function status(next) {
 		mode = next;
 		button.setAttribute('aria-pressed', String(!!mode));
-		button.title = mode ? '退出全屏 (F11 / Esc)' : '全屏草图 (F11)';
 		button.setAttribute('aria-label', mode ? '退出全屏' : '全屏草图');
+		const key = button.getAttribute('aria-keyshortcuts')?.replace('Control+', 'Ctrl+');
+		button.title = button.getAttribute('aria-label') + (key ? ` (${shortcutLabel(key)})` : '');
 		document.documentElement.dataset.fullscreen = mode;
 	}
 	const tick = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
@@ -133,7 +136,7 @@ function bindFullscreen(button, api, report, legacy) {
 				});
 				io.observe(document.getElementById('app'));
 			});
-			// The host title bar is outside the IFrame. Measure the visible content in CSS pixels.
+			// 宿主标题栏位于内嵌窗口外，按 CSS 像素测量可见内容区域。
 			if (rect.height > 0 && Math.abs(rect.height - viewport.height) > 1 && rect.height < viewport.height) {
 				if (!await resize(Math.ceil(rect.height)))
 					throw new Error('EDA 未调整草图窗口高度');
@@ -179,7 +182,7 @@ function bindFullscreen(button, api, report, legacy) {
 			previousFocus = document.activeElement;
 			const f = frame();
 			ownFrame = null;
-			// Request fullscreen on a plugin-owned element while the click/key still has user activation.
+			// 在点击或按键产生的用户激活状态仍有效时，对扩展自己的元素请求全屏。
 			const target = document.fullscreenEnabled ? document.documentElement : f?.ownerDocument.fullscreenEnabled ? f : null;
 			if (target?.requestFullscreen) {
 				try {
@@ -196,7 +199,7 @@ function bindFullscreen(button, api, report, legacy) {
 					status('browser');
 					return;
 				}
-				catch { /* The embedding document can disallow browser fullscreen. */ }
+				catch { /* 宿主页可能禁止浏览器全屏。 */ }
 			}
 			if (f?.showPopover && !f.hasAttribute('popover')) {
 				const style = f.getAttribute('style');
@@ -245,7 +248,7 @@ function bindFullscreen(button, api, report, legacy) {
 		status('legacy');
 	button.onclick = toggle;
 	window.addEventListener('keydown', (e) => {
-		if (e.key === 'F11' || (e.key === 'Escape' && mode && !document.querySelector('dialog[open]'))) {
+		if (e.key === 'Escape' && mode && !document.querySelector('dialog[open]')) {
 			e.preventDefault();
 			e.stopImmediatePropagation();
 			if (!e.repeat)

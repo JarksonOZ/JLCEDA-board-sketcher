@@ -1,6 +1,7 @@
 import { erase } from './commands.js';
 import { equationSymbols, mapEquationNames } from './equations.js';
-import { copy, dir, entity, entityPoints, point, rule, sub } from './geometry.js';
+import { add, copy, dir, entity, entityPoints, point, rule, sub, xy } from './geometry.js';
+import { layers, textLayer } from './pcb-layers.js';
 
 function mapFormulas(entities, constraints, remap) {
 	for (const shape of entities) {
@@ -31,6 +32,18 @@ export function copySketchSelection(d, selection) {
 	const pointIds = new Set(['O', ...ownedPoints, ...standalone]);
 	if (!entities.length && !standalone.length)
 		throw new Error('请先选择草图对象');
+	// 再次复制已平移的尺寸时，应一并复制其局部基准。
+	const datums = new Set(d.constraints.filter(c => c.pasteOrigin).map(c => c.refs[0]));
+	if (datums.size) {
+		for (const c of d.constraints) {
+			if (!c.dangling && c.refs.some(id => entityIds.has(id) || ownedPoints.has(id) || standalone.includes(id))) {
+				for (const id of c.refs) {
+					if (datums.has(id))
+						pointIds.add(id);
+				}
+			}
+		}
+	}
 	const points = Object.fromEntries([...pointIds].filter(id => id !== 'O').map(id => [id, { ...d.points[id] }]));
 	const constraints = copy(d.constraints.filter(c => !c.dangling && !c.sketchReference
 		&& c.refs.some(id => id !== 'O') && c.refs.every(id => pointIds.has(id) || entityIds.has(id))));
@@ -70,14 +83,15 @@ export function copySketchSelection(d, selection) {
 		}
 	};
 	mapFormulas(entities, constraints, capture);
-	return { points, standalone, entities, constraints, patterns, groups, variables: [...variables] };
+	const base = { ...d.points[entities[0]?.p[0] ?? standalone[0]] };
+	return { base, points, standalone, entities, constraints, patterns, groups, variables: [...variables] };
 }
 
 export function cutSketchSelection(d, selection) {
 	const clipboard = copySketchSelection(d, selection);
 	const entityIds = new Set(clipboard.entities.map(e => e.id));
-	// A copied pattern needs its seeds at the destination. A sibling pattern
-	// left on the source sheet must still have its original seeds as well.
+	// 复制阵列时，目标草图需要相应的种子图元。
+	// 若原草图中仍有其他阵列共用这些种子，也须为它们保留原种子。
 	const moved = new Set(clipboard.patterns.map(k => k.id));
 	const required = new Set(clipboard.patterns.flatMap(k => k.seeds));
 	for (const pattern of d.patterns) {
@@ -89,12 +103,17 @@ export function cutSketchSelection(d, selection) {
 		}
 	}
 	const standalone = new Set(clipboard.standalone);
+	const originals = (d.pcbEdits || []).filter(edit => edit.members.some(id => entityIds.has(id)));
+	if (originals.some(edit => !edit.members.every(id => entityIds.has(id))))
+		throw new Error('请选中同一 PCB 图元的全部线段再剪切');
+	if (originals.length)
+		clipboard.pcbEdits = copy(originals);
 	if (Object.values(d.entities).some(e => !entityIds.has(e.id) && entityPoints(e).some(id => standalone.has(id))))
 		throw new Error('定义点随实体一起剪切，请选择对应实体');
 
 	const { dimensions } = equationSymbols(d);
 	erase(d, [...entityIds, ...moved, ...standalone], { keepMissingReferences: false });
-	// A surviving formula can still depend on a driving dimension removed by the cut.
+	// 保留下来的公式可能仍引用剪切时移除的驱动尺寸。
 	const remaining = new Set(d.constraints.map(c => c.id.toLowerCase()));
 	const freeze = (name) => {
 		const dimension = dimensions.get(name);
@@ -115,21 +134,65 @@ export function cutSketchSelection(d, selection) {
 	return clipboard;
 }
 
-export function pasteSketchSelection(d, clipboard) {
-	const { entities, constraints, patterns, groups, variables } = copy(clipboard);
+export function pasteSketchSelection(d, clipboard, { at = clipboard.base, layer = null } = {}) {
+	const { entities, constraints, patterns, groups, variables, points, standalone } = copy(clipboard);
+	if (layer !== null && !Object.hasOwn(layers, layer))
+		throw new Error('请选择有效的目标图层');
+	if (layer && !textLayer(layer) && entities.some(e => e.kind === 'text'))
+		throw new Error('文字只能粘贴到丝印或阻焊层，请切换绘制层或保留原层');
+	for (const edit of clipboard.pcbEdits || []) {
+		if (layer && layer !== edit.key)
+			throw new Error('剪切的原图元应保留原层。需要在其他层新建副本时，请使用复制');
+		if ([d, ...(d.otherSheets || [])].some(sheet => sheet.pcbEdits?.some(e => e.id === edit.id && e.members.some(id => sheet.entities[id]))))
+			throw new Error('原图元已在草图中，需要副本时请使用复制');
+	}
+	const delta = at ? sub(at, clipboard.base) : xy(0, 0);
+	if (!Number.isFinite(delta.x) || !Number.isFinite(delta.y))
+		throw new Error('粘贴位置无效');
 	const map = new Map([['O', 'O']]);
-	for (const [id, position] of Object.entries(clipboard.points))
-		map.set(id, point(d, position));
+	if (delta.x || delta.y) {
+		// 以模型原点为基准的尺寸在新位置仍须保持原长度。
+		// 不得移动目标草图的原点，也不要将复制的尺寸重新绑定到该原点。
+		if (constraints.some(c => c.refs.includes('O')) || entities.some(e => entityPoints(e).includes('O'))) {
+			const datum = point(d, delta);
+			map.set('O', datum);
+			rule(d, 'fix', [datum], { fixed: { pts: [delta] }, internal: true, pasteOrigin: true });
+		}
+		for (const c of constraints) {
+			if (c.anchor)
+				c.anchor = add(c.anchor, delta);
+			if (c.fixed)
+				c.fixed.pts = c.fixed.pts.map(p => add(p, delta));
+		}
+		for (const k of patterns) {
+			if (k.centerRef === 'O' && map.get('O') === 'O') {
+				delete k.centerRef;
+				k.center = delta;
+			}
+			else if (k.center) {
+				k.center = add(k.center, delta);
+			}
+		}
+		for (const group of groups)
+			group.base = add(group.base, delta);
+	}
+	for (const [id, position] of Object.entries(points))
+		map.set(id, point(d, add(position, delta)));
 	const result = [];
 	for (const { id, kind, p, ...options } of entities) {
+		options.layer = layer ?? options.layer ?? 'board';
 		if (options.handles)
 			options.handles = Object.fromEntries(Object.entries(options.handles).map(([key, id]) => [key, map.get(id)]));
 		const newId = entity(d, kind, p.map(id => map.get(id)), options);
 		map.set(id, newId);
 		result.push(newId);
 	}
-	for (const id of clipboard.standalone)
-		result.push(entity(d, 'point', [map.get(id)], { construction: true }));
+	for (const edit of clipboard.pcbEdits || []) {
+		d.pcbEdits = (d.pcbEdits || []).filter(e => e.id !== edit.id);
+		d.pcbEdits.push({ ...copy(edit), members: edit.members.map(id => map.get(id)) });
+	}
+	for (const id of standalone)
+		result.push(entity(d, 'point', [map.get(id)], { construction: true, layer: layer ?? d.drawLayer ?? 'board' }));
 	for (const e of entities) {
 		const target = d.entities[map.get(e.id)];
 		if (e.mirrorPeer)
@@ -139,6 +202,8 @@ export function pasteSketchSelection(d, clipboard) {
 	}
 	for (const pattern of patterns) {
 		pattern.id = `k${++d.seq}`;
+		if (layer && pattern.kind === 'offset')
+			pattern.layer = layer;
 		pattern.seeds = pattern.seeds.map(id => map.get(id));
 		for (const field of ['axisRef', 'axisRef2', 'centerRef']) {
 			if (pattern[field])

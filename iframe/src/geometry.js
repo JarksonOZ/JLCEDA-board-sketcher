@@ -118,7 +118,7 @@ function splineAt(ps, t, style, handles = {}) {
 		(2 * f3 - 3 * f2 + 1) * b[k] + (f3 - 2 * f2 + f) * m0[k] + (-2 * f3 + 3 * f2) * c[k] + (f3 - f2) * m1[k];
 	return xy(at('x'), at('y'));
 }
-// A Bézier segment stays inside the convex hull of its control polygon.
+// 贝塞尔曲线段始终位于其控制多边形的凸包内。
 function flattenBezier(control, tol, lines, u0 = 0, u1 = 1, depth = 0) {
 	const first = control[0];
 	const last = control.at(-1);
@@ -234,8 +234,8 @@ function sampleEquation(at, u0, u1, a, b, tolerance, lines, depth = 0) {
 		throw new Error('方程曲线超出细分上限，请缩短参数区间');
 	const half = (u0 + u1) / 2;
 	const m = at(half);
-	// Periodic functions can hit a zero at every dyadic subdivision. Probe
-	// two off-grid parameters as well, including inside recursive intervals.
+	// 周期函数在每次二分取样时都可能恰好取零。
+	// 因此在每个递归区间内再选取两个偏离二分网格的参数进行检查。
 	const delta = (u1 - u0) * Math.sqrt(3) / 6;
 	const probes = [at((u0 + half) / 2), m, at((half + u1) / 2), at(half - delta), at(half + delta)];
 	const error = Math.max(...probes.map(p => dist(p, nearLine(p, a, b))));

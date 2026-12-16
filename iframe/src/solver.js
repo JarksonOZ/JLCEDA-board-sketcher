@@ -215,7 +215,7 @@ function deviations(d, c) {
 		return [gap - rad(d, a)];
 	}
 	if (c.type === 'axisAlignment') {
-		const dir = b ? sub(ctr(d, b), ctr(d, a)) : vector(d, a);
+		const dir = b ? sub(c.alignMidpoint ? mix(...ends(d, b), 0.5) : ctr(d, b), ctr(d, a)) : vector(d, a);
 		return [cross(polar(c.direction), dir)];
 	}
 	const f = d.entities[b];
@@ -506,7 +506,7 @@ function setDimensionValue(d, constraint, value) {
 			throw new Error('夹角请输入 0° 到 180°');
 		const { vertex } = angleGeometry(d, constraint.refs, constraint.rays);
 		if (vertex) {
-			// Start PlaneGCS from a rotation of the second line around the measured vertex.
+			// 先绕被测角的顶点旋转第二条直线，以此作为 PlaneGCS 的求解初值。
 			const turn = wrap((value - measure(d, constraint)) * (constraint.sign ?? 1));
 			const base = d.entities[constraint.refs[0]].p;
 			for (const id of d.entities[constraint.refs[1]].p) {
@@ -707,8 +707,8 @@ function rankOf(rows) {
 			by.set(row.id, by.get(row.id) + 1);
 		}
 	}
-	// Eliminate later pivots from each row. Only pivots independent of *all*
-	// free columns define a coordinate, even within a connected sketch.
+	// 从每行消去后续主元。即使整张草图连通，也只有不依赖任何自由列的主元
+	// 才对应已确定的坐标。
 	const fixed = new Set();
 	for (const [pivot, row] of [...basis].reverse()) {
 		for (const [i, factor] of [...row]) {
@@ -768,8 +768,8 @@ function components(d) {
 	return [...parts.values()];
 }
 
-// Project the free parameters onto all selected coordinates at once, including
-// shared endpoints only once. Unselected geometry may still move independently.
+// 将自由参数一次投影到所有选中坐标，共用端点只计一次。
+// 未选中的几何仍可能独立移动。
 export function selectionDof(d, ids) {
 	const target = new Set(ids.flatMap(id => [id, ...entityPoints(d.entities[id])]));
 	const { vars, groups } = equations(d, null);
@@ -784,9 +784,9 @@ export function selectionDof(d, ids) {
 	return rankOf(rows).rank;
 }
 
-// Each coordinate is a linear combination of the component's free parameters.
-// Project those motions onto the selection: two movable endpoints may share
-// the same translation, so counting their free coordinates overstates mobility.
+// 每个坐标都能表示为所在连通分量中自由参数的线性组合。
+// 将这些运动投影到选区。两个可动端点可能共用同一平移，
+// 分别统计自由坐标会高估选区的自由度。
 export function entityMobility(d, id) {
 	try {
 		if (!Object.hasOwn(d.points, id) && !Object.hasOwn(d.entities, id))
@@ -799,7 +799,7 @@ export function entityMobility(d, id) {
 		if (!part)
 			return null;
 		validate(part);
-		// linearize perturbs the variables in place. Keep the live sketch read-only.
+		// linearize 会原地扰动变量，须保护正在编辑的草图不被改写。
 		for (const [key, p] of Object.entries(part.points))part.points[key] = { ...p };
 		for (const [key, e] of Object.entries(part.entities))part.entities[key] = { ...e };
 		const { vars, groups, index } = equations(part, null);
@@ -844,7 +844,7 @@ export function entityMobility(d, id) {
 		if (entity?.rho !== undefined)
 			project(id, 'rho');
 		if (entity?.kind === 'arc') {
-			// dr = unit(start - center) · (dStart - dCenter).
+			// 半径微分等于相对位移在径向上的投影，dr = unit(start − center) · (dStart − dCenter)。
 			const { x, y } = unit(vector(part, id));
 			const radial = new Map();
 			for (const [i, scale] of [-x, -y, x, y].entries()) {
@@ -856,13 +856,13 @@ export function entityMobility(d, id) {
 		return { dof: rankOf(selected).rank, points, radiusFree };
 	}
 	catch {
-		// A missing or unsupported reference must not interrupt the editor.
+		// 引用缺失或类型不受支持时，仍需保证编辑器正常工作。
 		return null;
 	}
 }
 
-// Dense PlaneGCS workspaces can exhaust the WASM heap before solve() returns.
-// Only split large constrained drawings, and never separate linked geometry.
+// PlaneGCS 的稠密工作区可能在 solve() 返回前耗尽 WASM 堆内存。
+// 只拆分约束规模较大的草图，保持相互关联的几何始终在同一组。
 function solverBatches(d) {
 	if (d.constraints.length < 128 || Object.keys(d.points).length <= 320)
 		return [d];
@@ -912,8 +912,8 @@ function solveModel(d, move = null, native = null) {
 			throw err;
 		}
 		validate(doc);
-		// PlaneGCS reports a global DOF count, not a list of fixed parameters.
-		// Diagnose the solved position without temporary dragging constraints.
+		// PlaneGCS 只报告整体自由度，不提供已固定参数的清单。
+		// 在求解后的位置上做诊断，排除拖动时的临时约束。
 		const fullyDefined = stats.dof === 0
 			? [...Object.keys(doc.points), ...Object.keys(doc.entities)]
 			: definedIds(doc, vars, rankOf(linearize(vars, groups, true)).fixed);
@@ -929,7 +929,7 @@ function solveModel(d, move = null, native = null) {
 	function solvePart(part, grouped) {
 		let stats = native(part, move);
 		if (stats.unsupported) {
-			// Keep supplemental solving local to the unsupported component.
+			// 仅对不受支持的连通分量进行补充求解。
 			if (grouped) {
 				const isolated = components(part);
 				if (isolated.length > 1) {

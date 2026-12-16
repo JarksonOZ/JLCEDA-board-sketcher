@@ -535,7 +535,7 @@ function mock(config) {
 		},
 		pcb_MathPolygon: {
 			createPolygon: s => ({ getSource: () => s }),
-			// This fixture's source arrays and measured points both use Cartesian coordinates.
+			// 本测试中的源数组和测量点均采用笛卡尔坐标。
 			discretize: async (polygon) => {
 				const s = polygon.getSource();
 				if (s[0] === 'R')
@@ -1245,7 +1245,7 @@ await test('single-item readback, serialized data, old cleanup and idempotent pl
 	const ids = [...m.items.keys()];
 	await host.place(d, await host.preview(d));
 	assert.deepEqual([...m.items.keys()], ids);
-	// Simulate a pending 0.2.0 stage. Its ID must be recovered before a retry.
+	// 模拟 0.2.0 遗留的待清理图元，重试前须找回其 ID。
 	m.cfg.cleanup = m.cfg.owned;
 	m.cfg.owned = [];
 	host = await openHost(m.apiHost);
@@ -1780,7 +1780,7 @@ await test('independent sketches with open silkscreen, text in mil, mask opening
 	assert.equal(text.mirror, true);
 	assert.equal(text.text, 'J1<&>');
 	const allIds = [...m.items.keys()];
-	// Active artwork sheet stays active when a different sheet is placed.
+	// 放置其他草图后，原先选中的图案草图仍应处于活动状态。
 	const board = activateSheet(b, 'main');
 	await host.place(board, await host.preview(board), b);
 	await host.place(b, await host.preview(b), b);

@@ -44,7 +44,7 @@ export function controlSplineSpans(positions, degree = 0, weights = []) {
 	const count = positions.length - degree;
 	const interior = Array.from({ length: count - 1 }, (_, i) => (i + 1) / count);
 	let knots = [...Array.from({ length: degree + 1 }, () => 0), ...interior, ...Array.from({ length: degree + 1 }, () => 1)];
-	// Raise each internal knot's multiplicity to the degree, exposing exact Bézier spans.
+	// 将各内部节点的重数提升到曲线次数，精确分离出各段贝塞尔曲线。
 	for (const t of interior) {
 		for (let multiplicity = 1; multiplicity < degree; multiplicity++) {
 			const k = knots.lastIndexOf(t);

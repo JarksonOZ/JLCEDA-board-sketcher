@@ -6,8 +6,12 @@ import { locksForRound, problems, repairOptions, solveEdit } from '../iframe/src
 import { planDefinition } from '../iframe/src/fully-define.js';
 import { blank, copy, curvatureFrame, curvePieces, dist, entity, nearestPiece, outlines, point, rule, xy } from '../iframe/src/geometry.js';
 import { nativeSolve } from '../iframe/src/native.js';
+import { pcbOutputs, textPlacement } from '../iframe/src/pcb-layers.js';
 import { activateSheet, addSheet, deleteSheet, projectEntities, referenceSnapSketch, reserveSheetIds, syncSketchReferences, visibleReferences } from '../iframe/src/sheets.js';
-import { cutSketchSelection, pasteSketchSelection } from '../iframe/src/sketch-clipboard.js';
+import { defaultShortcuts, isMac, keyChord, loadShortcuts, shortcutAction } from '../iframe/src/shortcuts.js';
+import { copySketchSelection, cutSketchSelection, pasteSketchSelection } from '../iframe/src/sketch-clipboard.js';
+import { calibratePicture, dragPicture, pictureContains, pictureCorners } from '../iframe/src/sketch-picture.js';
+import { snapCandidates } from '../iframe/src/snaps.js';
 import { createRelation, entityMobility, solveModel } from '../iframe/src/solver.js';
 import { boardContours } from '../iframe/src/topology.js';
 
@@ -18,6 +22,63 @@ const solve = (d, move = null) => solveModel(d, move, native);
 const shape = (d, kind, pts, options = {}) => entity(d, kind, pts.map(p => point(d, xy(...p))), options);
 const end = (d, id) => curvePieces(d, d.entities[id]).at(-1).b;
 const near = (a, b, tolerance = 1e-6) => assert.ok(dist(a, b) < tolerance, JSON.stringify({ a, b }));
+
+test('Shortcuts keep explicitly cleared bindings and reject invalid or duplicate assignments', () => {
+	const tools = { rotate: {}, scale: {}, line: {} };
+	assert.deepEqual(loadShortcuts(undefined, tools), defaultShortcuts);
+	assert.deepEqual(loadShortcuts({}, tools), {});
+	const keys = loadShortcuts({ rotate: 'Q', scale: 'Q', line: 'Escape', unknown: 'L', paste: 'Ctrl+B' }, tools);
+	assert.deepEqual(keys, { rotate: 'Q', paste: 'Ctrl+B' });
+	assert.equal(shortcutAction(keys, keyChord({ key: 'q' })), 'rotate');
+	assert.equal(shortcutAction(keys, keyChord({ key: 'b', ctrlKey: true })), 'paste');
+	assert.equal(keyChord({ key: 'q', isComposing: true }), '');
+	assert.equal(keyChord({ key: 'q', keyCode: 229 }), '');
+	assert.equal(keyChord({ key: '!', code: 'Digit1', shiftKey: true }), 'Shift+1');
+	assert.equal(shortcutAction(defaultShortcuts, keyChord({ key: 'v', metaKey: isMac, ctrlKey: !isMac })), 'paste');
+});
+
+test('A single driving diameter resizes all eight polar instances without moving their centers', () => {
+	const d = blank();
+	const seed = shape(d, 'circle', [[0, 17]], { r: 1.6 });
+	const diameter = rule(d, 'diameter', [seed], { dimension: true, value: 3.2 });
+	d.patterns.push({ id: 'k8', kind: 'polar', seeds: [seed], n: 8, span: Math.PI * 2, centerRef: 'O' });
+	solve(d);
+	const centers = outlines(d).map(g => g.pieces[0].c);
+	assert.equal(centers.length, 8);
+	diameter.value = 3.5;
+	solve(d);
+	for (const [i, g] of outlines(d).entries()) {
+		assert.ok(Math.abs(g.pieces[0].r * 2 - 3.5) < 1e-6);
+		assert.ok(dist(g.pieces[0].c, centers[i]) < 1e-6);
+	}
+});
+
+test('Rotated picture handles keep the opposite corner fixed and calibrate about the first pick', () => {
+	const pic = Object.freeze({ x: 15, y: -8, angle: 0.7, width: 40, ratio: 0.5, initialWidth: 30 });
+	const corners = pictureCorners(pic);
+	const moved = dragPicture(pic, 'move', xy(-23, 40));
+	near(moved, xy(-8, 32));
+	for (const [i, p] of corners.entries()) {
+		const j = (i + 2) % 4;
+		const anchor = corners[j];
+		const resized = dragPicture(pic, i, xy(p.x - anchor.x, p.y - anchor.y));
+		near(pictureCorners(resized)[j], anchor);
+		assert.ok(Math.abs(resized.width - 80) < 1e-8);
+		assert.equal(resized.ratio, pic.ratio);
+		assert.equal(resized.angle, pic.angle);
+	}
+	const center = ({ x, y }, p) => xy((x + p.x) / 2, (y + p.y) / 2);
+	const a = center(corners[0], corners[2]);
+	assert.ok(pictureContains(pic, a));
+	assert.ok(!pictureContains(pic, xy(-100, 100)));
+	const calibrated = calibratePicture(pic, a, corners[2], 7.5);
+	const points = pictureCorners(calibrated);
+	near(center(points[0], points[2]), a);
+	assert.ok(Math.abs(dist(points[2], a) - 7.5) < 1e-8);
+	assert.equal(calibrated.initialWidth, 30);
+	assert.throws(() => calibratePicture(pic, a, a, 10), /不同的点/);
+	assert.throws(() => calibratePicture(pic, a, corners[2], 0), /大于零/);
+});
 
 test('Sheet IDs survive deletion, save, undo branches and old PCB output records', () => {
 	const original = blank();
@@ -67,6 +128,67 @@ test('Cut transfers the selected array without deleting a shared seed or a sibli
 	assert.deepEqual([outlines(before).length, outlines(all).length], [0, 6]);
 });
 
+test('Paste by base point moves driving dimensions, fixed geometry and the local origin together', async () => {
+	const d = blank();
+	const edges = drawEntity(d, 'rect', 0, [xy(0, 0), xy(30, 20)]);
+	const { d: source } = await define(d);
+	const before = copy(source);
+	const clip = copySketchSelection(source, edges);
+	clip.base = xy(15, 10);
+	const target = blank();
+	target.unit = 'mil';
+	const placed = pasteSketchSelection(target, clip, { at: xy(100, 50), layer: 'silkTop' });
+	const health = solve(target);
+	assert.deepEqual([health.dof, problems(health)], [0, []]);
+	assert.deepEqual(target.points.O, xy(0, 0));
+	assert.deepEqual(source, before);
+	assert.ok(placed.every(id => target.entities[id].layer === 'silkTop'));
+	near(target.points[target.entities[placed[0]].p[0]], xy(85, 40));
+	const dims = target.constraints.filter(c => c.dimension);
+	const original = source.constraints.filter(c => c.dimension);
+	assert.equal(dims.length, 2);
+	for (const [i, c] of dims.entries()) {
+		assert.equal(c.value, original[i].value);
+		near(c.anchor, xy(original[i].anchor.x + 85, original[i].anchor.y + 40));
+	}
+	const next = pasteSketchSelection(target, copySketchSelection(target, placed), { at: xy(-15, 20) });
+	assert.equal(solve(target).dof, 0);
+	near(target.points[target.entities[next[0]].p[0]], xy(-15, 20));
+	near(target.points[target.entities[placed[0]].p[0]], xy(85, 40));
+	const originalPosition = pasteSketchSelection(target, clip);
+	solve(target);
+	near(target.points[target.entities[originalPosition[0]].p[0]], xy(0, 0));
+	assert.equal(target.entities[originalPosition[0]].layer, 'board');
+	cutSketchSelection(target, [...placed, ...next, ...originalPosition]);
+	assert.deepEqual(target.points, { O: xy(0, 0) });
+	assert.deepEqual(target.constraints, []);
+});
+
+test('Cut and place preserves fixed points, block insertion, pattern origin and layer restrictions', () => {
+	const d = blank();
+	const seed = shape(d, 'circle', [[4, 2]], { r: 1, layer: 'silkTop' });
+	createRelation(d, 'fix', [seed]);
+	d.patterns = [{ id: 'k4', kind: 'polar', seeds: [seed], centerRef: 'O', n: 4, span: Math.PI * 2 }];
+	d.groups = [{ id: 'g5', kind: 'block', seeds: [seed], base: xy(4, 3) }];
+	d.seq = 5;
+	const clip = cutSketchSelection(d, [seed, 'k4']);
+	const before = copy(clip);
+	const [id] = pasteSketchSelection(d, clip, { at: xy(9, -1), layer: 'silkBottom' });
+	assert.equal(solve(d).dof, 0);
+	assert.equal(d.entities[id].layer, 'silkBottom');
+	near(d.points[d.entities[id].p[0]], xy(9, -1));
+	near(d.groups[0].base, xy(9, 0));
+	near(d.patterns[0].center, xy(5, -3));
+	near(outlines(d)[1].pieces[0].c, xy(3, 1));
+	assert.deepEqual(clip, before);
+	const text = shape(d, 'text', [[5, 3]], { text: 'A', height: 1, layer: 'silkTop' });
+	const words = copySketchSelection(d, [text]);
+	const current = copy(d);
+	assert.throws(() => pasteSketchSelection(d, words, { layer: 'board' }), /文字/);
+	assert.throws(() => pasteSketchSelection(d, words, { layer: 'other' }), /图层/);
+	assert.deepEqual(d, current);
+});
+
 test('Rational Bézier trim keeps the original tangent and the true intersection', () => {
 	const d = blank();
 	const id = shape(d, 'spline', [[0, 0], [5, 10], [10, 0]], { style: 'control', weights: [1, 4, 1] });
@@ -104,6 +226,61 @@ test('Periodic equation curves do not alias to their baseline at dyadic interval
 			assert.ok(parts.some(edge => dist(nearestPiece(edge, p), p) < 0.004));
 		}
 	}
+});
+
+test('PCB line snaps stay external and converted lettering keeps its visual orientation across layers', () => {
+	const sheet = blank();
+	const line = shape(sheet, 'line', [[2, 6], [10, 6]], { layer: 'maskTop' });
+	const label = shape(sheet, 'text', [[4, 10]], {
+		layer: 'silkBottom',
+		text: 'R7',
+		height: 1.2,
+		rotation: 30,
+		textUnit: 'mm',
+		textStyle: { align: 5 },
+	});
+	const refs = new Map(outlines(sheet, true).map(group => [`pcb/${group.id}`, { sheet, group, pcb: true }]));
+	const d = { ...blank(), drawLayer: 'silkTop' };
+	// 故意让本地直线与 PCB 直线使用相同的 ID。
+	assert.equal(shape(d, 'line', [[2, 3], [10, 3]]), line);
+	const before = copy(d);
+	const snap = referenceSnapSketch(d, refs);
+	const [middle] = snapCandidates(snap, xy(6, 6), 0.1, { midpoints: true });
+	assert.equal(middle.mid, `pcb/${line}`);
+	near(end(snap, line), xy(10, 3));
+	assert.deepEqual(d, before);
+	assert.equal(pcbOutputs(d).length, 1);
+
+	const [edge, text] = projectEntities(d, [...refs.values()], false);
+	near(end(d, edge), xy(10, 6));
+	assert.equal(d.entities[edge].layer, 'silkTop');
+	assert.equal(d.entities[text].layer, 'silkTop');
+	assert.equal(d.entities[text].text, 'R7');
+	assert.notEqual(d.entities[text].textStyle, sheet.entities[label].textStyle);
+	assert.deepEqual(textPlacement(d, { e: d.entities[text] }), textPlacement(sheet, { e: sheet.entities[label] }));
+	assert.deepEqual(d.constraints, []);
+	d.drawLayer = 'board';
+	const [retained] = projectEntities(d, [refs.get(`pcb/${label}`)], false);
+	assert.equal(d.entities[retained].layer, 'silkBottom');
+	sheet.points[sheet.entities[line].p[1]].y = 20;
+	near(end(syncSketchReferences(d, solve).book, edge), xy(10, 6));
+});
+
+test('Single-layer PCB keepouts support center snaps and construction copies without widening the prohibition', () => {
+	const sheet = blank();
+	const id = shape(sheet, 'circle', [[4, 5]], { r: 1, layer: 'keepout', singleLayerKeepout: true });
+	const entry = { sheet, group: outlines(sheet, true)[0], pcb: true };
+	const d = { ...blank(), drawLayer: 'keepout' };
+	const snap = referenceSnapSketch(d, new Map([[`pcb/${id}`, entry]]));
+	const [center] = snapCandidates(snap, xy(4, 5), 0.1, { centers: true });
+	assert.equal(center.ref, `pcb/${id}/${sheet.entities[id].p[0]}`);
+	const before = copy(d);
+	assert.throws(() => projectEntities(d, [entry], false), /单层禁止区域/);
+	assert.deepEqual(d, before);
+	const [guide] = projectEntities(d, [entry]);
+	assert.equal(d.entities[guide].construction, true);
+	assert.deepEqual(d.constraints, []);
+	assert.throws(() => pcbOutputs(d), /请先绘制可放置的草图实体/);
 });
 
 test('Visible equation snaps and projections resolve source dimensions, variables and domains', () => {
@@ -173,7 +350,7 @@ test('Fix restores stored arc and slot geometry without redundant endpoint coord
 			assert.equal(solve(d).dof, slot ? 6 : 5);
 			const { fixed } = createRelation(d, 'fix', [id]);
 			const saved = copy(d);
-			saved.points[start].y -= 0.1; // Cross the atan2 branch cut of a stored endpoint.
+			saved.points[start].y -= 0.1; // 让已保存端点的极角跨过 atan2 的 ±π 分界线。
 			saved.points[last].x += 0.5;
 			saved.points[center].x += 0.5;
 			if (slot)

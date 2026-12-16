@@ -27,7 +27,7 @@ function pointInside(p, ring) {
 				inside = !inside;
 			continue;
 		}
-		// Each span between vertical extrema crosses a horizontal ray at most once.
+		// 相邻两个纵向极值点之间的弧段与水平射线最多相交一次。
 		const start = dir(sub(a, edge.c));
 		const end = start + edge.sw;
 		const lo = Math.min(start, end);

@@ -1,4 +1,4 @@
-# Local settings and tools
+# 本地设置和工具
 /.vscode/
 /.idea/
 /.web-rooter/
@@ -7,7 +7,7 @@
 .env.*
 /.sdk-manifest.json
 
-# Dependencies, generated bundles and test output
+# 依赖、构建产物和测试输出
 /coverage/
 /dist/
 /build/dist/
@@ -19,7 +19,7 @@
 *.eext
 *.log
 
-# Development plans, design drafts and local verification
+# 开发计划、设计草稿和本地验证文件
 /docs/plans/
 /plans/
 /design-system/
@@ -31,7 +31,7 @@
 /playwright-report/
 /h Board Sketcher*
 
-# Original SDK scaffolding
+# 原始 SDK 项目模板
 /build/create.js
 /README.en.md
 /README.ja.md

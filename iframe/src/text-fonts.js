@@ -38,7 +38,7 @@ export function loadTextFonts(host) {
 			try {
 				imported.set(record.id, { name: record.name, font: opentype.parse(record.bytes, { lowMemory: true }) });
 			}
-			catch { /* A damaged local font does not prevent the editor from opening. */ }
+			catch { /* 本地字体损坏时仍允许打开编辑器。 */ }
 		}
 	})();
 }

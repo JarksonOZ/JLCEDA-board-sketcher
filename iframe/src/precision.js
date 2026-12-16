@@ -5,7 +5,7 @@ export function truncateSketchNumber(value, places) {
 		return value;
 	const factor = 10 ** places;
 	const scaled = value * factor;
-	// Avoid turning a decimal such as 1.15 into 1.14 after a binary unit conversion.
+	// 避免单位换算产生的二进制浮点误差把 1.15 截断成 1.14。
 	const nearest = Math.round(scaled);
 	const noise = Math.min(1e-6, Math.abs(scaled) * Number.EPSILON * 3);
 	return (Math.abs(nearest - scaled) <= noise ? nearest : Math.trunc(scaled)) / factor || 0;

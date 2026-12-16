@@ -234,8 +234,8 @@ export function repairRelation(d, id) {
 			throw new Error('无法唯一匹配关系引用，可改用「忽略」移除该项');
 		return choices[0][0];
 	});
-	// Derived relations (rectangle centre pairs, guide midpoints…) cannot be rebuilt through
-	// applicable(), so restore the original constraint with the resolved references instead.
+	// 矩形中心对称点、辅助线中点等派生关系无法通过 applicable() 重建。
+	// 解析引用后，使用新的引用恢复原约束。
 	const relation = applicable(d, refs).some(option => option.type === c.type)
 		? createRelation(d, c.type, refs)
 		: restoreRelation(d, c, refs);
@@ -293,7 +293,7 @@ export function shadeContours(d) {
 		return chains(pieces).filter(parts => parts[0].k === 'C' || dist(parts[0].a, parts.at(-1).b) < 0.00003);
 	}
 	catch {
-		// Branched components can still contain stand-alone closed entities.
+		// 带分支的连通部分也可能含有独立的闭合实体。
 		return outlines(d).map(g => g.pieces.map(p => ({ ...p, owner: g.id }))).filter(parts => parts.length && (parts[0].k === 'C' || dist(parts[0].a, parts.at(-1).b) < 0.00003));
 	}
 }

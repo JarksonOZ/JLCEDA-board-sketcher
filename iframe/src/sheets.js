@@ -1,6 +1,7 @@
 import { erase } from './commands.js';
 import { curveDomain, equationSymbols, mapEquationNames } from './equations.js';
 import { blank, copy, entity, entityPoints, outlines, patternTransforms, point, rule } from './geometry.js';
+import { textLayer } from './pcb-layers.js';
 
 export const sheetId = sheet => sheet.sheetId || 'main';
 export const sheetName = sheet => sheet.sheetName || '草图 1';
@@ -12,8 +13,8 @@ function detached(sheet) {
 export function sheets(book) {
 	return [detached(book), ...(book.otherSheets || [])].sort((a, b) => (a.sheetOrder || 1) - (b.sheetOrder || 1));
 }
-// Page IDs also identify PCB outputs. The counter belongs to the book and survives
-// deleting the highest page, switching sheets and branching after an undo.
+// 草图页 ID 也用于标识 PCB 输出。计数器保存在草图集上，
+// 删除最大编号页、切换草图或撤销后继续编辑时都保留原计数。
 export function reserveSheetIds(book, used = []) {
 	let seq = 1;
 	function reserve(id) {
@@ -63,8 +64,8 @@ export function deleteSheet(book, id) {
 	const rest = all.filter(sheet => sheet !== target).map((sheet) => {
 		if (!sheet.constraints.some(c => c.sketchReference?.sheet === id))
 			return sheet;
-		// Cross-sheet geometry that pointed at the removed sheet keeps its last shape and is
-		// flagged broken, which is exactly what a later re-read would produce.
+		// 其他草图中指向已删除页的几何引用保留最后的形状，并标记为失效，
+		// 与后续重新读取时的处理一致。
 		const next = copy(sheet);
 		for (const c of next.constraints) {
 			if (c.sketchReference?.sheet === id)
@@ -88,8 +89,8 @@ export function visibleReferences(book) {
 export function canProject(group) {
 	return !['offset', 'text'].includes(group.e.kind);
 }
-// Resolve dependencies in the *source* sheet. Each sync takes a fresh snapshot;
-// a detached projection or a missing source keeps its last valid numerical form.
+// 在源草图中解析依赖，每次同步都获取新快照。
+// 投影解除关联或源图元缺失时，保留最后一组有效的几何数值。
 function referenceShape(sheet, e) {
 	if (e.kind !== 'equation')
 		return e;
@@ -126,8 +127,10 @@ export function referenceSnapSketch(book, references) {
 }
 const shapeFields = ['r', 'cw', 'n', 'style', 'degree', 'weights', 'curvatures', 'curvatureContinuous', 'range', 't0', 'span', 'rho', 'domainStart', 'domainEnd', 'formulaX', 'formulaY', 'domainFormulaStart', 'domainFormulaEnd', 'parametric', 'reversed'];
 export function projectEntities(doc, entries, construction = true) {
-	return entries.map(({ sheet, group }) => {
+	return entries.map(({ sheet, group, pcb }) => {
 		const src = referenceShape(sheet, group.e);
+		if (pcb && src.singleLayerKeepout && !construction && doc.drawLayer === 'keepout')
+			throw new Error('单层禁止区域不能直接转为多层禁止区域，请先转为构造几何');
 		const source = { sheet: sheetId(sheet), entity: src.id, kind: src.kind };
 		if (group.key) {
 			source.pattern = group.id;
@@ -137,7 +140,15 @@ export function projectEntities(doc, entries, construction = true) {
 		const geometry = Object.fromEntries(shapeFields.filter(k => k in src).map(k => [k, src[k]]));
 		if (src.handles)
 			geometry.handles = Object.fromEntries(Object.entries(src.handles).map(([k, id]) => [k, ids.get(id)]));
+		if (pcb && src.kind === 'text') {
+			const { text, height, textUnit, rotation, textStyle } = src;
+			const layer = textLayer(doc.drawLayer) ? doc.drawLayer : src.layer;
+			const flipped = !!src.flipped !== (src.layer.endsWith('Bottom') !== layer.endsWith('Bottom'));
+			Object.assign(geometry, { text, height, textUnit, rotation, textStyle: copy(textStyle ?? {}), flipped, layer });
+		}
 		const id = entity(doc, src.kind, src.p.map(pid => ids.get(pid)), { ...geometry, construction: construction || src.kind === 'point' });
+		if (pcb)
+			return id;
 		rule(doc, 'fix', [id], {
 			internal: true,
 			fixed: { pts: entityPoints(doc.entities[id]).map(pid => ({ ...doc.points[pid] })), r: src.r },
@@ -231,12 +242,44 @@ export function syncSketchReferences(book, solve) {
 		health: active.health,
 	};
 }
+// 绑定 ID 保存在草图页上，避免随实体复制。每条 PCB 路径可拆为多段共用端点的边，
+// 但只对应一个写回目标。
+export function importPCBEdits(doc, draft, keys, reread = false) {
+	const old = doc.pcbEdits || [];
+	const keep = old.filter(e => !reread && keys.includes(e.key));
+	const remove = old.filter(e => !keep.includes(e)).flatMap(e => e.members).filter(id => doc.entities[id]);
+	const visible = new Set(keep.map(e => e.id));
+	const add = (draft?.pcbEdits || []).filter(e => keys.includes(e.key) && !visible.has(e.id));
+	if (!add.length && old.length === keep.length)
+		return false;
+	if (remove.length)
+		erase(doc, remove, { keepMissingReferences: false });
+	const points = new Map();
+	const mapped = (pid) => {
+		if (!points.has(pid))
+			points.set(pid, point(doc, draft.points[pid]));
+		return points.get(pid);
+	};
+	doc.pcbEdits = keep;
+	for (const binding of add) {
+		const members = binding.members.map((key) => {
+			const e = copy(draft.entities[key]);
+			const id = `e${++doc.seq}`;
+			doc.entities[id] = { ...e, id, p: e.p.map(mapped) };
+			return id;
+		});
+		doc.pcbEdits.push({ ...copy(binding), members });
+	}
+	return true;
+}
 export function replaceBoardGeometry(book, imported) {
 	const result = copy(book);
-	const remove = Object.values(result.entities).filter(e => !e.construction && (e.layer || 'board') === 'board').map(e => e.id);
+	// PCB 上只保存实际孔位。自动生成的节圆和径向构造线需随孔组一起刷新，
+	// 保留手绘的构造几何。
+	const remove = Object.values(result.entities).filter(e => (!e.construction || e.definitionGuide) && (e.layer || 'board') === 'board').map(e => e.id);
 	const alreadyDangling = new Set(book.constraints.filter(c => c.dangling).map(c => c.id));
 	if (remove.length) {
-		erase(result, remove);
+		erase(result, remove, { queueAutomatic: false });
 		result.constraints = result.constraints.filter(c => !c.dangling || alreadyDangling.has(c.id));
 	}
 	result.pcbOutline = imported.pcbOutline;

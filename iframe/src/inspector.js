@@ -1,6 +1,8 @@
+import { relationTypes } from './auto-relations.js';
 import { dimensionInputValue, dimensionUnit, dimText, radialStyles } from './canvas.js';
 import { clicksRequired, drawingTools, variants } from './commands.js';
 import { geometryParameters, parameterDisplay, readParameter } from './geometry-parameters.js';
+import { dist, format } from './geometry.js';
 import { numericDrawingFields, numericFamilies, numericFieldKey, numericFieldValue } from './numeric-drawing.js';
 import { layers, textLayer } from './pcb-layers.js';
 import { fixedSketchDecimal } from './precision.js';
@@ -21,13 +23,13 @@ function esc(v) {
 		c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', '\'': '&#39;' })[c],
 	);
 }
-const collapsedSections = new Set();
+const collapsedSections = new Set(['自动几何关系', '尺寸基准与位置']);
 function sectionKey(title) {
 	return String(title).replace(/\s*·\s*\d+$/, '');
 }
 function section(title, body) {
-	// SolidWorks-style PropertyManager: every block is a collapsible title bar, and the
-	// collapsed state survives the panel being rebuilt on each selection change.
+	// 采用 SOLIDWORKS 属性管理器式分区，每一组都可通过标题栏折叠。
+	// 选区改变触发面板重建时，保留各组的折叠状态。
 	const key = sectionKey(title);
 	const open = collapsedSections.has(key) ? '' : ' open';
 	return `<details class="section" data-section="${esc(key)}"${open}><summary>${title}</summary><div class="section-body">${body}</div></details>`;
@@ -59,7 +61,7 @@ function check(k, title, v) {
 	return `<label class="checkline"><input type="checkbox" data-field="${k}" ${v ? 'checked' : ''}>${title}</label>`;
 }
 function btn(id, name, primary = false) {
-	const symbol = id.startsWith('rel-') ? id.slice(4) : { smart: 'dim', toggleConstruction: 'constructionToggle', checkContours: 'fit', fullyDefine: 'fullyDefine' }[id];
+	const symbol = id.startsWith('rel-') ? id.slice(4) : { smart: 'dim', toggleConstruction: 'constructionToggle', checkContours: 'fit', fullyDefine: 'fullyDefine', tracePicture: 'trace' }[id];
 	return `<button type="button" data-act="${esc(id)}" class="${primary ? 'confirm' : 'standard'}">${symbol ? glyph(symbol) : ''}${name}</button>`;
 }
 const buttons = (...items) => `<div class="buttons">${items.join('')}</div>`;
@@ -216,7 +218,7 @@ function mobilityPanel(w) {
 	return `<div class="mobility"><button type="button" class="motion-head" data-act="motion" aria-expanded="${!!motionOpen}">${summary}<small>${motionOpen ? '收起' : '查看可动方向'}</small></button>${body}</div>`;
 }
 const relationTools = ['relations', 'hv', ...Object.keys(relationNames)];
-const fieldLengths = new Set(['x', 'y', 'cx', 'cy', 'pitch', 'pitch2', 'length', 'second', 'dx', 'dy', 'pictureWidth']);
+const fieldLengths = new Set(['x', 'y', 'cx', 'cy', 'pitch', 'pitch2', 'length', 'second', 'dx', 'dy']);
 const panels = new WeakMap();
 function inspectorPanels(root) {
 	if (panels.has(root))
@@ -276,8 +278,8 @@ function inspectorPanels(root) {
 			state.focusRow = buttons.indexOf(button.parentElement.querySelector('[data-act^="pick-"]'));
 		}
 	});
-	// Keep the user's text untouched. When they enter a unit of their own,
-	// omit the display suffix until the value is converted and redisplayed.
+	// 保留用户输入的原文。若已输入单位，暂时隐藏字段自带的单位后缀，
+	// 等数值转换并重新显示后再恢复。
 	function syncUnits() {
 		for (const unit of props.querySelectorAll('.field-unit')) {
 			const value = unit.previousElementSibling.value;
@@ -338,10 +340,71 @@ function entityTree(d, selected) {
 		tree += buttons(btn('delete', '删除所选'));
 	return tree;
 }
-function definitionPanel(w) {
-	const { d, f, definition, special } = w;
+function patternDrivers(d, pattern) {
+	const seed = d.entities[pattern?.seeds[0]];
+	if (seed?.kind !== 'circle')
+		return [];
+	const drivers = [];
+	for (const c of d.constraints) {
+		if (!c.groupDriver || !c.dimension || c.dangling || c.reference)
+			continue;
+		const e = d.entities[c.refs[0]];
+		if (e === seed) {
+			drivers.push(['孔径', c]);
+		}
+		else if (pattern.kind === 'polar' && e?.construction && e.p[0] === pattern.centerRef) {
+			if (e.kind === 'line' && e.p[1] === seed.p[0])
+				drivers.push(['起始角', c]);
+			if (e.kind === 'circle' && d.constraints.some(r => r.type === 'coincident' && r.refs.includes(seed.p[0]) && r.refs.includes(e.id)))
+				drivers.push(['节圆直径', c]);
+		}
+	}
+	return drivers;
+}
+
+function definitionOptions(w) {
+	const { f, d, special } = w;
+	if (f.defineMode === 'quick')
+		return '';
 	const picking = special === 'defineDatum';
-	const plan = definition?.plan;
+	const datum = axis => f[`defineDatum${axis}`];
+	const rows = ['X', 'Y'].map((axis) => {
+		const active = picking && f.defineAxis === axis;
+		const id = datum(axis);
+		const label = id === 'O' ? '原点' : refName(d, id);
+		const cmd = axis === 'X' ? 'defineDatum' : 'defineDatumY';
+		const pos = axis === 'X' ? [['top', '上方'], ['bottom', '下方']] : [['left', '左侧'], ['right', '右侧']];
+		return `<div class="define-axis"><label class="field"><span>${axis} 基准</span><button type="button" class="standard" data-act="${cmd}" aria-pressed="${active}" title="拾取${axis} 基准点 · ${esc(label)}">${active ? '取消拾取' : esc(label)}${glyph('point')}</button></label>${
+			choice(`defineSide${axis}`, `${axis} 标注`, [['auto', '自动'], ...pos], f[`defineSide${axis}`])}</div>`;
+	}).join('');
+	const custom = [datum('X'), datum('Y')].some(id => id !== 'O');
+	const hint = picking
+		? '点选端点、圆心或原点。'
+		: custom && [datum('X'), datum('Y')].some(id => id !== 'O' && !w.health.fullyDefined.includes(id))
+			? '可动基准会从原点补足定位尺寸。'
+			: '';
+	const position = section('尺寸基准与位置', rows + (hint ? `<div class="section-text">${hint}</div>` : '') + (custom ? buttons(btn('defineOrigin', '重置为原点')) : ''));
+	if (f.defineMode === 'dimensions')
+		return position;
+	const filters = relationTypes.map(type => check(`defineRelation-${type}`, relationNames[type], f.defineRelations.includes(type))).join('');
+	return section('自动几何关系', `<div class="define-relation-grid">${filters}</div>${
+		buttons(btn('defineToggleRelations', f.defineRelations.length === relationTypes.length ? '全不选' : '全选'))}`) + position;
+}
+function definitionGroups(w) {
+	if (w.f.defineMode !== 'parametric' || !w.definition?.candidates)
+		return '';
+	const candidates = w.definition.candidates;
+	const options = candidates.map(group => `<label class="define-group" data-group-preview="${esc(group.id)}">
+		<input type="checkbox" data-field="defineGroup-${esc(group.id)}" ${w.f.defineGroups.includes(group.id) ? 'checked' : ''}>
+		<span>${esc(group.title)}<small>${esc(group.summary)}</small></span></label>`).join('');
+	const hint = candidates.length
+		? candidates.some(group => group.kind !== 'equal') ? '勾选后联动孔径。阵列保留首孔，其余孔转为实例。' : '勾选后共享孔径，孔位独立。'
+		: '未找到可合并的独立同径圆，可改用局部选区。';
+	return section('识别孔组', `${options}<div class="section-text">${hint}</div>`);
+}
+
+function definitionPanel(w) {
+	const { f } = w;
 	const settings = choice('defineScope', '范围', [
 		['all', '整张草图'],
 		['selection', '所选实体'],
@@ -349,11 +412,13 @@ function definitionPanel(w) {
 		['loop', '指定闭合轮廓'],
 	], f.defineScope) + choice('defineMode', '方式', [
 		['smart', '智能定义'],
+		['parametric', '参数化定义'],
 		['dimensions', '仅尺寸定义'],
 		['quick', '快速固定'],
 	], f.defineMode);
 	const hint = {
 		smart: '优先建立几何关系，再补驱动尺寸。',
+		parametric: '识别圆周阵列、线性阵列和同径孔组。',
 		dimensions: '只添加驱动尺寸，保留已有关系。',
 		quick: '优先固定实体和定义点，剩余自由度用尺寸约束。',
 	}[f.defineMode];
@@ -362,12 +427,13 @@ function definitionPanel(w) {
 		body += '<div class="section-text">在画布上点选一条轮廓边。</div>';
 	if (f.defineScope === 'selection')
 		body += '<div class="section-text">点选实体可加入或移出选区。</div>';
-	if (f.defineMode !== 'quick') {
-		body += buttons(btn('defineDatum', picking ? '取消拾取' : '拾取基准点'), f.defineDatum !== 'O' ? btn('defineOrigin', '重置原点') : '');
-		body += `<div class="section-text">${picking ? '点选端点、圆心或其他定义点' : `尺寸基准 · ${esc(refName(d, f.defineDatum))}`}</div>`;
-		if (f.defineDatum !== 'O' && !w.health.fullyDefined?.includes(f.defineDatum))
-			body += '<div class="section-text">基准点可动，将从原点补足定位尺寸。</div>';
-	}
+	return section('定义选项', body) + definitionGroups(w) + definitionResult(w) + definitionOptions(w);
+}
+
+function definitionResult(w) {
+	const { d, definition, special } = w;
+	const picking = special === 'defineDatum';
+	const plan = definition?.plan;
 	let summary = definition?.error
 		? `<div class="inspector-result inspector-warning">${esc(definition.error)}</div>`
 		: '<div class="section-text" role="status">正在校验约束…</div>';
@@ -375,10 +441,12 @@ function definitionPanel(w) {
 	if (plan) {
 		const dims = plan.added.filter(c => c.dimension).length;
 		const row = (title, value) => `<div class="definition-row"><span>${title}</span><strong>${value}</strong></div>`;
-		summary = row('范围内实体', plan.ids.length)
+		summary = row('范围内实体', plan.sourceCount ?? plan.ids.length)
 			+ row('范围内自由度', `${plan.before} → ${plan.after}`)
 			+ row('整图自由度', `${plan.initial.dof} → ${plan.health.dof}`)
 			+ row('新增关系 / 尺寸', `${plan.added.length - dims} / ${dims}`);
+		if (plan.converted)
+			summary += row('新增阵列', plan.converted);
 		if (plan.after)
 			summary += '<div class="inspector-result inspector-warning">仍有自由度，请更换方式或手动约束。</div>';
 		else if (!plan.added.length)
@@ -388,24 +456,56 @@ function definitionPanel(w) {
 		if (plan.added.length) {
 			const changes = plan.added.map((c) => {
 				const title = c.dimension ? dimText(plan.d, c, w.dimensionDecimals) : relationNames[c.type];
-				return row(esc(title), esc(c.refs.map(id => refName(d, id)).join('、')));
+				const refs = c.refs.map(id => refName(plan.d, id)).join('、');
+				return `<div class="definition-row" data-rule-preview="${esc(c.id)}"><span>${esc(title)}</span><strong>${esc(refs)}</strong></div>`;
 			}).join('');
 			detail = `<details class="definition-list"><summary>新增明细 · ${plan.added.length}</summary>${changes}</details>`;
 		}
 	}
 	const apply = plan?.added.length && !plan.after && !picking ? btn('apply', '应用', true) : '';
-	return section('定义选项', body) + section('预览', summary
-		+ buttons(apply, btn('recalculateDefinition', '重新计算'), btn('cancel', '取消')) + detail);
+	return section('预览', summary + buttons(apply, btn('recalculateDefinition', '重新计算'), btn('cancel', '取消')) + detail);
 }
 
-function renderPanel(root, w) {
+function renderPanel(root, w, refreshResult = false) {
 	const { d, tool, sel, f, variant, picks } = w;
+	// 异步求解结束时，用户可能还在操作原生下拉框。
+	// 保留这些控件，孔组选项只插入一次。
+	if (refreshResult && tool === 'fullyDefine') {
+		const preview = root.querySelector('[data-section="预览"]');
+		if (preview) {
+			if (w.definition.candidates && !root.querySelector('[data-section="识别孔组"]'))
+				preview.insertAdjacentHTML('beforebegin', definitionGroups(w));
+			preview.outerHTML = definitionResult(w);
+			return;
+		}
+	}
 	const fmt = v => parameterDisplay(v, d.unit, 'length', w.dimensionDecimals);
 	const fieldF = (k, title, type = title.endsWith('°') ? 'angle' : fieldLengths.has(k) ? 'length' : null) => field(k, title, f.entered[k]
 		? f[k]
 		: displayParameter(f[k], d.unit, type, w.dimensionDecimals), fieldUnit(type, d.unit));
 	const checkF = (k, title) => check(k, title, f[k]);
 	const chooseF = (k, title, opts) => choice(k, title, opts, f[k]);
+	if (w.special === 'copyBase' || w.special === 'paste') {
+		const paste = w.special === 'paste';
+		const title = paste ? '粘贴' : w.sketchClipboard.cut ? '剪切' : '复制';
+		const { base } = w.sketchClipboard;
+		const layer = layers[d.drawLayer || 'board'];
+		let body = heading('copy', title, sheetName(d));
+		if (paste) {
+			const options = chooseF('pasteLayer', '图层', [['keep', '保留原层'], ['current', `当前 · ${layer}`]]);
+			const coord = v => w.dimensionDecimals == null ? format(v, d.unit) : fmt(v);
+			body += section('目标', `${options}<div class="section-text">基点 (${coord(base.x)}, ${coord(base.y)}) ${d.unit}</div>`);
+		}
+		const guide = paste ? '单击画布或输入坐标。Enter 原位粘贴。' : w.pasteKey ? `单击拾取基点，或直接按 ${esc(w.pasteKey)}。` : '单击拾取基点。请在设置中绑定粘贴快捷键。';
+		const inputs = fieldF('pasteX', 'X', 'length') + fieldF('pasteY', 'Y', 'length');
+		const actions = buttons(
+			btn('clipboardPosition', paste ? '按坐标粘贴' : '设置基点', true),
+			paste ? btn('clipboardOriginal', '原位粘贴') : '',
+			btn('clipboardCancel', paste ? '取消' : '默认基点'),
+		);
+		body += section(paste ? '指定落点' : '复制基点', `<div class="section-text">${guide}</div>${inputs}${actions}`);
+		return inspectorPanels(root)(w, body, entityTree(d, new Set(sel)));
+	}
 	const ids = sel.filter(id => d.entities[id] || d.points[id]);
 	const chips = sel.length
 		? `<div class="chips">${
@@ -548,15 +648,34 @@ function renderPanel(root, w) {
 	}
 	else if (tool === 'picture') {
 		const pictures = d.pictures || [];
-		s += section('草图图片', `${buttons(btn('importPicture', '导入图片', true))
-		}<input type="file" id="sketchPictureFile" accept="image/png,image/jpeg,image/webp,image/gif" hidden>${
-			pictures.length ? chooseF('pictureId', '图片', pictures.map(pic => [pic.id, pic.name])) : ''}`);
-		if (f.pictureId) {
-			s += section('定位与校准', fieldF('cx', '左下角 X') + fieldF('cy', '左下角 Y') + fieldF('pictureWidth', '宽度')
-			+ fieldF('angle', '旋转 °') + fieldF('pictureOpacity', '不透明度 %') + checkF('pictureVisible', '可见')
-			+ buttons(btn('calibratePicture', '拾取校准点'))
-			+ (picks.length === 2 ? fieldF('length', '实际距离') : '')
-			+ buttons(btn('apply', '更新图片', true), btn('deletePicture', '删除图片')));
+		const pic = pictures.find(p => p.id === f.pictureId);
+		const size = n => w.dimensionDecimals == null ? format(n, d.unit) : fmt(n);
+		const length = (k, name) => field(k, name, f.entered[k] ? f[k] : size(readParameter(f[k], d.unit, 'length')), d.unit);
+		if (w.special === 'calibratePicture' && pic) {
+			const hint = ['在图片上选取第一个点，缩放时此点固定。', '选取第二个点，例如另一个孔的圆心。', '输入实际距离，预览缩放结果。'];
+			let body = `<div class="section-text">${hint[picks.length]}</div>`;
+			if (picks.length === 2) {
+				body += `<div class="definition-row"><span>当前距离</span><strong>${size(dist(...picks))} ${d.unit}</strong></div>
+					${fieldF('length', '实际距离')}
+					<div class="section-text" data-calibration-result aria-live="polite"></div>`;
+			}
+			s += section(`两点校准 · ${picks.length}/2`, body)
+				+ buttons(picks.length === 2 ? btn('apply', '应用校准', true) : '', picks.length ? btn('calibratePicture', '重选') : '', btn('cancelCalibration', '取消'));
+		}
+		else {
+			const picker = pic ? chooseF('pictureId', '图片', pictures.map(pic => [pic.id, pic.name])) : '';
+			s += section('参考图片', `${picker}<input type="file" id="sketchPictureFile" accept="image/png,image/jpeg,image/webp,image/gif" hidden>
+				${buttons(btn('importPicture', '导入图片', !pic), pic ? btn('locatePicture', '定位图片') : '')}`);
+			if (pic) {
+				const dims = length('pictureWidth', '宽度') + length('pictureHeight', '高度') + fieldF('pictureScale', '比例 %');
+				s += buttons(btn('tracePicture', '识别板框…'));
+				s += section('等比缩放', `${dims}<div class="section-text">100% 对应宽度 ${size(pic.initialWidth ?? pic.width)} ${d.unit}</div>
+					${buttons(btn('calibratePicture', '两点校准'))}
+					<div class="section-text">选取已知距离的两点，按实际尺寸缩放。</div>`);
+				const origin = length('cx', '左下角 X') + length('cy', '左下角 Y');
+				s += section('位置与显示', origin + fieldF('angle', '旋转 °') + fieldF('pictureOpacity', '不透明度 %') + checkF('pictureVisible', '可见'));
+				s += buttons(btn('apply', '更新图片', true), btn('deletePicture', '删除图片'));
+			}
 		}
 	}
 	else if (tool === 'ink') {
@@ -616,11 +735,13 @@ function renderPanel(root, w) {
 			);
 		}
 		if (tool === 'polar') {
+			const pattern = d.patterns.find(item => item.id === w.editing);
+			const linked = patternDrivers(d, pattern).some(([, c]) => d.entities[c.refs[0]]?.construction);
 			s += section(
 				'旋转中心',
-				fieldF('cx', 'X')
-				+ fieldF('cy', 'Y')
-				+ buttons(btn('center', '在画布拾取'), btn('origin', '模型原点')),
+				linked
+					? `<div class="definition-row"><span>节圆圆心</span><strong>(${esc(f.cx)}, ${esc(f.cy)}) ${d.unit}</strong></div>`
+					: fieldF('cx', 'X') + fieldF('cy', 'Y') + buttons(btn('center', '在画布拾取'), btn('origin', '模型原点')),
 			);
 			s += section(
 				'分布',
@@ -710,11 +831,16 @@ function renderPanel(root, w) {
 			);
 		}
 		else if (k) {
+			const drivers = patternDrivers(d, k);
 			s += section(
 				name(d, k.id),
 				`<div class="section-text">${k.seeds.map(i => esc(name(d, i))).join('、')}</div>${
 					buttons(btn('editPattern', '编辑参数', true), btn('delete', '删除'))}`,
 			);
+			if (drivers.length) {
+				s += section('孔组尺寸', drivers.map(([title, c]) =>
+					`<button type="button" class="definition-row driver-link" data-act="pick-${esc(c.id)}"><span>${title}</span><strong>${esc(dimText(d, c, w.dimensionDecimals))}</strong></button>`).join(''));
+			}
 		}
 		else if (ids.length) {
 			if (sel.length > 1)
@@ -729,7 +855,10 @@ function renderPanel(root, w) {
 				const keys = Object.entries(layers).filter(([key]) => !objects.some(o => o.kind === 'text') || textLayer(key));
 				const current = objects[0].layer || 'board';
 				const mixed = objects.some(o => (o.layer || 'board') !== current);
-				s += `<div class="inspector-layer">${choice('entityLayer', '输出层', mixed ? [['', '多个图层'], ...keys] : keys, mixed ? '' : current)}</div>`;
+				const linked = d.pcbEdits?.some(edit => edit.members.some(id => ids.includes(id)));
+				s += linked
+					? `<div class="inspector-layer"><div class="field"><span>原位编辑</span><strong>${mixed ? '多个图层' : esc(layers[current])}</strong></div></div>`
+					: `<div class="inspector-layer">${choice('entityLayer', '输出层', mixed ? [['', '多个图层'], ...keys] : keys, mixed ? '' : current)}</div>`;
 			}
 			if (e?.kind === 'text') {
 				s += textControls(d, w.textEditing?.id === e.id ? w.textEditing.fields : textEditorFields(d, e), true, w);
@@ -796,16 +925,22 @@ function renderPanel(root, w) {
 		s += section('镜像轴', `<div class="section-text">在画布中选择直线或中心线。</div>${buttons(btn('cancel', '取消'))}`);
 	}
 	else if (tool === 'convert') {
-		const references = w.references.map(({ sheet, group }) => `${sheetName(sheet)} · ${name(sheet, group.e.id)}`);
+		const fromPCB = w.references.some(ref => ref.pcb);
+		const references = w.references.map(({ sheet, group, pcb }) => {
+			const e = group.e;
+			const source = pcb ? `${layers[e.layer]}${e.singleLayerKeepout ? '（单层）' : ''}` : sheetName(sheet);
+			return `${source} · ${name(sheet, e.id)}`;
+		});
 		s += section('转换来源', references.length
 			? `<div class="section-text">${references.map(esc).join('、')}</div>`
 			: chips);
-		s += section('当前草图', checkF('projectConstruction', '关联几何设为构造几何')
-		+ buttons(btn('apply', references.length ? '建立关联' : '复制为构造几何', true), btn('cancel', '取消')));
+		s += section('当前草图', checkF('projectConstruction', fromPCB ? '转为构造几何' : '关联几何设为构造几何')
+		+ buttons(btn('apply', fromPCB ? '转换到当前草图' : references.length ? '建立关联' : '复制为构造几何', true), btn('cancel', '取消')));
 		s += buttons(btn('convertHost', '转换 PCB 中的选择'));
 	}
 	else {
-		s += section('选择对象', chips);
+		const transforming = tool === 'rotate' || tool === 'scale';
+		s += section('选择对象', transforming && sel.length > 6 ? `<div class="section-text">已选 ${sel.length} 项</div>` : chips);
 		if (tool === 'fillet' || tool === 'chamfer') {
 			s += section(
 				'参数',
@@ -819,14 +954,14 @@ function renderPanel(root, w) {
 		}
 		if (['move', 'copy', 'stretch'].includes(tool))
 			s += section('位移', fieldF('dx', 'ΔX') + fieldF('dy', 'ΔY') + buttons(btn('base', '拾取基点和目标')));
-		if (['rotate', 'scale'].includes(tool)) {
-			s += section(
-				'变换',
-				fieldF('cx', '中心 X')
-				+ fieldF('cy', '中心 Y')
-				+ btn('center', '拾取中心')
-				+ (tool === 'rotate' ? fieldF('angle', '角度 °') : fieldF('scale', '比例')),
-			);
+		if (transforming) {
+			const rotate = tool === 'rotate';
+			s += section(rotate ? '旋转中心' : '缩放基点', fieldF('cx', 'X') + fieldF('cy', 'Y')
+			+ buttons(btn('center', rotate ? '拾取中心' : '拾取基点'), btn('origin', '模型原点'), btn('selectionCenter', '选区中心')));
+			s += section('变换参数', (rotate ? fieldF('angle', '角度 °') : fieldF('scale', '比例因子'))
+			+ (f.transformCopy ? '' : checkF('keepRelations', '保持外部关系'))
+			+ checkF('transformCopy', '保留原件并复制')
+			+ (f.transformCopy ? fieldF('transformCopies', '副本数') : ''));
 		}
 		if (tool === 'mirror') {
 			s += section(

@@ -44,7 +44,7 @@ assert.ok(logo.length <= 5 * 1024 ** 2);
 assert.equal(logo.readUInt32BE(16), logo.readUInt32BE(20));
 assert.ok(logo.readUInt32BE(16) >= 200);
 
-// The marketplace resolves README images from the package, including linked previews.
+// 扩展市场从安装包加载 README 中的图片，包括链接中的预览图。
 const media = [...readme.matchAll(/(!?)\[[^\]\n]*\]\(([^)\n]+)\)/g)]
 	.filter(([, inline, target]) => inline || /\.(?:gif|png|jpe?g|webp|svg)(?:[?#]|$)/i.test(target));
 assert.ok(media.some(([, inline, target]) => inline && target !== manifest.images.logo.replace(/^\.\//, '')), 'README needs an inline demo');
@@ -57,7 +57,7 @@ for (const [, , target] of media) {
 	assert.deepEqual(bytes, readFileSync(path.join(root, target)), target);
 }
 
-// Exercise the actual bundled entry against both host API branches.
+// 在两种宿主 API 环境下测试打包后的实际入口。
 const calls = { registrations: 0, windows: [], warnings: [] };
 const eda = {
 	pcb_RightClickMenu: { insertMenuItem: async () => ++calls.registrations >= 2 },

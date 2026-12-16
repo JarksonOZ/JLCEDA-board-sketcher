@@ -105,7 +105,7 @@ function stops(c, index, bounds) {
 					continue;
 				const hits = intersections(p.p, r.p);
 				if (!hits.length && r.p.k !== 'C' && !c.smooth && !other.smooth) {
-					// Collinear overlaps and coincident arcs have endpoints but no isolated analytic intersection.
+					// 共线重叠的线段和重合的圆弧虽有端点，却没有孤立的解析交点。
 					for (const q of [r.p.a, r.p.b]) {
 						if (dist(q, nearestPiece(p.p, q)) < 1e-7)
 							hits.push(q);
@@ -153,7 +153,7 @@ function chooseTrim(index, id, pos, mode = 'inside', bounds = []) {
 	const start = hits.filter(h => h.t <= tolerance);
 	const end = hits.filter(h => h.t >= 1 - tolerance);
 	const neighbors = side => new Set(side.map(h => h.id));
-	// A chord is bounded even without an interior split. Keep an ordinary perimeter edge protected.
+	// 即使没有内部切分点，弦也有明确的两端。普通外轮廓边仍需保护。
 	const junction = (side, u) => neighbors(side).size > 1 || side.some((h) => {
 		const boundary = index.curves.find(other => other.id === h.id);
 		if (!boundary)
@@ -235,8 +235,8 @@ function applyTrimRanges(d, index, marked, erase, keepAsConstruction = false) {
 				append('ellipseArc', e.p.slice(), { r: e.r, t0: (e.t0 ?? 0) + a * (e.span ?? TAU), span: (b - a) * (e.span ?? TAU) });
 			}
 			else if (e.kind === 'spline') {
-				// Clip in homogeneous coordinates so rational weights and B-spline
-				// knot spans match the same geometry used for preview/intersections.
+				// 在齐次坐标中裁剪，使有理权重和 B 样条节点区间
+				// 与预览及求交时使用的几何形状一致。
 				const segments = splineBezierSpans(index.d, c.e);
 				const [start, end] = e.range ?? [0, 1];
 				segments.forEach((ps, i) => {

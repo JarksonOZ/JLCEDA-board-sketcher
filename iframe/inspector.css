@@ -1,4 +1,4 @@
-/* Keep the tab strip fixed while each page retains its own scroll position. */
+/* 固定标签栏，各页分别保留自己的滚动位置。 */
 #inspector{container:inspector / inline-size;--gutter:16px;--label:34%;font-size:13px}
 #inspector .pane-title{flex:0 0 44px;height:44px;padding:0 9px 0 var(--gutter);gap:4px}
 #inspectorTitle[hidden],#detail [hidden]{display:none}
@@ -35,7 +35,7 @@
 #detail .inspector-result .ico{color:var(--muted)}
 #detail .inspector-warning{color:var(--error)}
 
-/* The suffix is a sibling of the text box. Changing units never writes to its value. */
+/* 单位后缀和输入框是同级元素，切换单位时不会把后缀写入输入值。 */
 #detail .field{display:grid;grid-template-columns:minmax(0,var(--label)) minmax(0,1fr);align-items:center;gap:4px;margin:8px 0;font-size:13px;color:var(--muted);line-height:1.4}
 #detail .field>span:first-child{min-width:0;padding-right:3px}
 #detail .inspector-value,#detail .field select,#detail .field textarea{min-width:0;width:100%;border:1px solid transparent;border-radius:4px;color:var(--ink);background:var(--quiet);font-size:13px}
@@ -65,12 +65,24 @@
 #detail .definition-row{display:flex;align-items:baseline;justify-content:space-between;gap:8px;padding:4px 0;font-variant-numeric:tabular-nums}
 #detail .definition-row span{color:var(--muted)}
 #detail .definition-row strong{font-weight:500;text-align:right}
+#detail button.driver-link{width:100%;height:auto;padding:6px 4px;white-space:normal;color:var(--sel);text-align:left}
 #detail .definition-list{margin-top:12px;border-top:1px solid var(--line);font-size:12px}
 #detail .definition-list summary{padding:9px 0;cursor:pointer;color:var(--muted)}
+#detail .define-relation-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(78px,1fr));column-gap:5px}
+#detail .define-relation-grid .checkline{margin:0;font-size:12px}
+#detail .define-axis+.define-axis{border-top:1px solid var(--line)}
+#detail .define-axis button{display:flex;align-items:center;justify-content:space-between;gap:4px;min-width:0;white-space:normal;text-align:left;font-weight:400}
+#detail .define-axis button .ico{width:16px;height:16px;flex:none;color:var(--sel)}
+#detail .define-axis button[aria-pressed=true]{border-color:var(--sel);color:var(--sel)}
+#detail .define-group{display:flex;align-items:flex-start;gap:7px;padding:6px 4px;margin:0 -4px 6px;cursor:pointer;font-size:13px}
+#detail .define-group input{flex:none;accent-color:var(--sel);margin:3px 0}
+#detail .define-group small{display:block;color:var(--muted);font-size:12px;line-height:1.6;margin-top:2px}
+#detail .define-group:hover,#detail [data-rule-preview]:hover{background:var(--hover)}
+#detail [data-rule-preview] strong{overflow-wrap:anywhere}
 #detail .chip{border:0;background:var(--quiet)}
 #detail .chip-remove{border:0}
 
-/* Tree actions keep their place in the tab order when not hovered. */
+/* 鼠标移开树节点后，仍可按原来的 Tab 顺序访问节点操作。 */
 #detail .item{display:flex;align-items:center;gap:2px;min-height:33px;margin:0}
 #detail .item>button:first-child{display:flex;align-items:center;justify-content:flex-start;gap:8px;min-width:0;min-height:32px;padding:4px 3px;border:0;background:transparent}
 #detail .item>button:first-child:hover{background:var(--hover)}

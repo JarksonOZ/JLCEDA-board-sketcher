@@ -13,8 +13,7 @@
 <svg aria-hidden="true" width="0" height="0" style="position:absolute"><defs id="icons"></defs></svg>
 <div id="app">
   <header class="head">
-    <span class="product-mark" data-icon="board"></span><span class="product">板框草图</span>
-    <span class="crumb"><span class="slash">/</span><span id="documentName">PCB</span></span>
+    <span class="product-mark" data-icon="board"></span><span class="crumb"><span id="documentName">PCB</span></span>
     <span class="sep context-sep"></span>
     <div class="ctx" role="group" aria-label="当前草图和绘制层">
       <div class="sheet-picker"><button class="ghost-icon" id="sheetVisibility" type="button" title="显示或隐藏当前草图" aria-label="显示或隐藏当前草图" data-icon="eye"></button><button class="sheet-open-btn" id="sheetPicker" type="button" popovertarget="sheetMenu" aria-haspopup="true" title="切换草图"><span id="sheetPickerName">草图 1</span><span class="caret" aria-hidden="true"></span></button></div><button class="ghost-icon" id="newSheet" type="button" title="新建草图" aria-label="新建草图" data-icon="add"></button><button class="ghost-icon" id="deleteSheet" type="button" title="删除当前草图" aria-label="删除当前草图" data-icon="remove"></button><button class="ghost-icon" id="renameSheet" type="button" title="重命名草图" aria-label="重命名草图" data-icon="rename"></button>
@@ -27,6 +26,7 @@
     <div class="theme-pair"><button data-theme-choice="light" title="切换到浅色" aria-label="切换到浅色" data-icon="sun"></button><button data-theme-choice="dark" title="切换到深色" aria-label="切换到深色" data-icon="moon"></button></div>
     <button class="ghost-icon" id="fullscreen" disabled aria-label="全屏草图" aria-pressed="false" title="全屏草图 (F11)" data-icon="fullscreen"></button>
     <span class="sep"></span>
+    <button class="ghost-icon" id="externalStatus" aria-label="外部 AI 未连接" title="外部 AI 未连接"><span class="connection-light"></span></button>
     <button class="ghost-icon" id="settings" aria-label="设置" title="设置" data-icon="settings"></button>
   </header>
   <div class="bar layer-bar" id="layerBar" role="toolbar" aria-label="常用工具与当前上下文">
@@ -34,6 +34,8 @@
     <button class="ghost-icon" id="quickEdit" title="编辑顶部工具栏" aria-label="编辑顶部工具栏" data-icon="grip"></button>
     <span class="sep"></span>
     <button class="ghost" id="readBoard" disabled title="从当前 PCB 重新读取板框" type="button"><span data-icon="convert"></span><span>读取板框</span></button>
+    <button class="ghost" id="keyParameters" disabled title="识别板框特征与编辑关键参数" type="button" aria-haspopup="dialog"><span data-icon="parameters"></span><span>关键参数</span><span id="featureCount" hidden></span></button>
+    <button class="ghost-icon" id="restoreBoard" disabled title="板框恢复" aria-label="板框恢复" data-icon="history"></button>
     <button class="primary" id="place" disabled title="选择草图并放置到当前 PCB" type="button"><span data-icon="board"></span><span>放置草图</span></button>
   </div>
   <div id="barGrip" class="grip bar-grip" role="separator" aria-orientation="horizontal" aria-label="顶部工具栏高度" title="拖动调整工具栏高度" tabindex="0"></div>
@@ -52,7 +54,7 @@
         <input id="dimensionRuler" type="range" min="-100" max="100" value="0" aria-label="拖动调整尺寸" title="拖动调整尺寸，按 Enter 确认">
         <div id="dimensionEditError" role="alert" hidden></div>
       </form>
-      <div class="stage-topright"><button id="showRight" class="restore-right ghost-icon" title="展开属性" aria-label="展开属性" data-icon="collapse" hidden></button><div class="canvas-actions"><button class="compact sm" id="locateOrigin" title="定位原点" aria-label="定位原点" data-icon="cursor"></button><button class="compact sm" id="fit" title="适合窗口 (F)" aria-label="适合窗口" data-icon="fit"></button><button class="compact sm" id="grid" title="网格" aria-label="网格" data-icon="grid"></button><button class="compact sm" id="dimVis" title="显示已创建的尺寸" aria-label="显示已创建的尺寸" data-icon="dim"></button></div></div>
+      <div class="stage-topright"><button id="showRight" class="restore-right ghost-icon" title="展开属性" aria-label="展开属性" data-icon="collapse" hidden></button><div class="canvas-actions"><button class="compact sm" id="locateOrigin" title="定位原点" aria-label="定位原点" data-icon="cursor"></button><button class="compact sm" id="fit" title="适合窗口 (F)" aria-label="适合窗口" data-icon="fit"></button><button class="compact sm" id="grid" title="网格" aria-label="网格" data-icon="grid"></button><button class="compact sm" id="dimVis" title="显示已创建的尺寸" aria-label="显示已创建的尺寸" data-icon="dim"></button><select id="dimensionFilter" aria-label="尺寸显示范围"></select></div></div>
       <button id="showLeft" class="restore-left ghost-icon" title="展开工具箱" aria-label="展开工具箱" data-icon="expand" hidden></button>
     </main>
     <div class="split" id="rightGrip" role="separator" aria-orientation="vertical" aria-label="属性栏宽度" title="拖动调整属性栏宽度" tabindex="0"></div>
@@ -63,10 +65,110 @@
 <div id="entityMenu" role="menu" hidden><button id="contextComb" role="menuitem" type="button" hidden>显示曲率梳</button><button id="contextDelete" role="menuitem" type="button">删除</button></div>
 <div id="variantMenu" popover="auto" role="group" aria-label="工具绘制方式"></div>
 <dialog id="prefs" aria-labelledby="prefsTitle"></dialog>
+<dialog id="restoreDialog" aria-labelledby="restoreTitle">
+    <header class="modal-head"><h2 id="restoreTitle">恢复初始板框</h2></header>
+    <section><div id="restoreComparison"></div><dl class="ai-data"><dt>目标 PCB</dt><dd id="restoreTarget"></dd><dt>操作范围</dt><dd id="restoreScope"></dd><dt>保留内容</dt><dd id="restoreKept"></dd></dl></section>
+    <footer class="modal-foot"><button class="standard" id="cancelRestore">取消</button><button class="confirm" id="confirmRestore">恢复板框</button></footer>
+</dialog>
 <dialog id="dialogSheetName"><form method="dialog"><label>草图名称 <input id="sheetNameInput" required maxlength="60" autocomplete="off"></label><div class="buttons"><button class="standard" type="button" id="cancelSheetName">取消</button><button class="confirm" value="save">保存</button></div></form></dialog>
 <dialog id="dialogFontName"><form method="dialog"><label>字体名称 <input id="fontNameInput" required maxlength="80" autocomplete="off" placeholder="例如 思源黑体 CN"></label><p class="section-text">名称需与系统里安装的字体名一致，添加后会出现在嘉立创 EDA 的字体列表中。</p><div class="buttons"><button class="standard" type="button" id="cancelFontName">取消</button><button class="confirm" value="save">添加</button></div></form></dialog>
 <dialog id="dialogSheetDelete"><form method="dialog"><strong>删除草图</strong><p>将删除「<span id="sheetDeleteName"></span>」及其中全部几何、尺寸与关系，其他草图中引用它的几何会标记为失效。此操作可以撤销。</p><div class="buttons"><button class="standard" type="button" id="cancelSheetDelete">取消</button><button class="confirm" value="delete">删除</button></div></form></dialog>
-<dialog id="dialogPlacement"><strong>放置草图</strong><label class="field" for="placementSheet">草图<select id="placementSheet"></select></label><p id="placementBody"></p><label class="checkline"><input type="checkbox" id="locatePlacement" checked>放置后显示图层并定位</label><div class="buttons"><button class="standard" id="cancelPlace">取消</button><button class="confirm" id="confirmPlace">放置到 PCB</button></div></dialog>
-<dialog id="dialogRead"><strong>从 PCB 读取板框</strong><p>从当前 PCB 更新本草图的板框。独立图层上的丝印、文本等会保留。可撤销此次读取。</p><div class="buttons"><button class="standard" id="cancelRead">取消</button><button class="confirm" id="confirmRead">读取板框</button></div></dialog>
+<dialog id="dialogPlacement" aria-labelledby="placementTitle">
+    <header class="modal-head"><h2 id="placementTitle">放置草图</h2><button class="ghost-icon" type="button" id="closePlace" aria-label="关闭放置窗口" data-icon="close"></button></header>
+    <div class="placement-scroll">
+        <dl><dt>目标 PCB</dt><dd id="placementTarget"></dd>
+            <dt><label for="placementSheet">草图</label></dt><dd><select id="placementSheet"></select></dd>
+        </dl>
+        <div id="placementBody" role="status" aria-atomic="true"></div>
+        <label class="checkline"><input type="checkbox" id="locatePlacement" checked>放置后显示图层并定位</label>
+    </div>
+    <footer class="modal-foot"><button class="standard" id="cancelPlace">取消</button><button class="confirm" id="confirmPlace" disabled>放置到 PCB</button></footer>
+</dialog>
+<dialog id="dialogRead"><strong>从 PCB 读取板框</strong><p>更新本草图的板框，保留其他层上的草图实体。板框更改可撤销。</p><p id="readReferenceSummary" hidden></p><div class="buttons"><button class="standard" id="cancelRead">取消</button><button class="confirm" id="confirmRead">读取板框</button></div></dialog>
+<dialog id="traceDialog" aria-labelledby="traceTitle">
+  <header class="modal-head"><span data-icon="trace"></span><h2 id="traceTitle">识别板框</h2><span id="traceName"></span><span class="spring"></span><button id="traceClose" class="compact sm" data-icon="close" aria-label="关闭"></button></header>
+  <div class="trace-main">
+    <section class="trace-stage">
+      <svg id="traceCanvas" aria-label="轮廓预览，点击孔槽切换是否保留">
+        <image id="traceImage" x="0" y="0"></image>
+        <g id="tracePaths"></g>
+        <g id="traceCorners"></g>
+        <g id="traceMeasures" pointer-events="none"></g>
+      </svg>
+      <div class="feature-tools"><button class="compact sm" id="traceFit" data-icon="fit" title="适合窗口" aria-label="适合窗口"></button><button id="traceCompare" aria-pressed="true">原图</button><button id="traceEdges" aria-pressed="true">轮廓</button></div>
+      <span id="traceScale"></span>
+    </section>
+    <div class="trace-properties">
+      <section id="traceDetection">
+        <h3>轮廓提取</h3>
+        <label>识别方式<select id="traceMode"><option value="auto">自动</option><option value="photo">实拍 PCB</option><option value="outline">通用轮廓</option><option value="ring">仅圆板与阵列</option></select></label>
+        <label id="traceEdgeRow" hidden>遮挡板边<select id="traceEdge"><option value="inset">自动补齐</option><option value="flat">按直边补齐</option><option value="raw">不补齐</option></select></label>
+        <div class="trace-buttons"><button class="standard" id="traceCorrect">透视校正</button><button class="standard" id="traceUndoPlane" hidden>恢复原图</button></div>
+        <details id="traceOptions">
+          <summary>识别设置</summary>
+          <label>明暗阈值<input id="traceThreshold" type="number" min="1" max="254" placeholder="自动"></label>
+          <label>断口修复<select id="traceGap"><option value="0">关闭</option><option value="1">弱</option><option value="2">中</option><option value="3">强</option></select></label>
+          <label>拟合容差<select id="traceTolerance"><option value="">自动</option><option value="0.8">0.8 px</option><option value="1.5">1.5 px</option><option value="2.5">2.5 px</option><option value="4">4 px</option><option value="8">8 px</option></select></label>
+        </details>
+      </section>
+      <section id="tracePlane" hidden>
+        <h3>透视校正</h3>
+        <p>选取同一矩形的四角或四个孔心，从左上开始沿顺时针点选。拖动可微调。</p>
+        <label class="trace-check"><input id="tracePlaneSnap" type="checkbox" checked>吸附孔心</label>
+        <div class="trace-buttons"><button class="standard" id="tracePick">重新选点</button><button class="standard" id="traceBack">退一点</button></div>
+        <label>基准宽<input id="traceRefW" autocomplete="off"><small data-trace-unit></small></label>
+        <label>基准高<input id="traceRefH" autocomplete="off"><small data-trace-unit></small></label>
+        <div class="trace-buttons"><button class="standard" id="traceRunPlane">应用校正</button><button class="standard" id="traceStopPlane">返回</button></div>
+      </section>
+      <section id="traceRuler" hidden>
+        <h3>尺寸校准</h3>
+        <div class="trace-buttons"><button class="standard" id="traceByLength">两点距离</button><button class="standard" id="traceByDiameter">已知直径</button></div>
+        <label class="trace-check"><input type="checkbox" id="traceSnap" checked>吸附孔心与端点</label>
+        <label><span id="traceKnownName">实际距离</span><input id="traceKnown" autocomplete="off"><small data-trace-unit></small></label>
+        <div class="trace-buttons"><button class="standard" id="traceRecord">添加基准</button><button class="standard" id="traceReselect">重选</button></div>
+        <div id="traceSamples"></div>
+        <output id="traceEstimate"></output>
+        <div class="trace-buttons"><button class="standard" id="traceUseScale">应用校准</button><button class="standard" id="traceExitRuler">返回</button></div>
+      </section>
+      <section id="traceCalibration">
+        <h3>尺寸与定位</h3>
+        <output id="traceSize"></output>
+        <label><span id="traceWidthName">外框宽度</span><input id="traceWidth" autocomplete="off"><small data-trace-unit></small></label>
+        <label>基准<select id="traceOrigin"><option value="picture">图片左下角</option><option value="center">外框中心置零</option></select></label>
+        <div class="trace-buttons"><button class="standard" id="traceMeasure">尺寸校准</button><button class="standard" id="traceReset">恢复图片比例</button></div>
+      </section>
+      <section id="traceRing">
+        <h3 id="traceRingTitle">圆周孔</h3>
+        <label>孔径<input id="traceDiameter" autocomplete="off"><small data-trace-unit></small></label>
+        <label>节圆直径<input id="tracePitch" autocomplete="off"><small data-trace-unit></small></label>
+        <label>起始角<input id="traceAngle" autocomplete="off"><small>°</small></label>
+        <button class="standard" id="traceRound">孔径与节圆取至 0.1 mm</button>
+        <label class="trace-check"><input type="checkbox" id="traceLink">建立关联阵列</label>
+      </section>
+      <section id="traceHoles">
+        <h3>内轮廓 <span id="traceHoleCount"></span></h3>
+        <label class="trace-check"><input type="checkbox" id="traceAll">全部保留</label>
+        <div id="traceCandidates"></div>
+      </section>
+    </div>
+  </div>
+  <footer class="modal-foot"><span id="traceStatus" role="status"></span><span class="spring"></span><button class="standard" id="traceCancel">取消</button><button class="confirm" id="traceApply" disabled>生成新草图</button></footer>
+</dialog>
+<dialog id="featureDialog" aria-labelledby="featureTitle">
+  <header class="modal-head"><span data-icon="parameters"></span><h2 id="featureTitle">关键参数</h2><span id="featureSheet"></span><span class="spring"></span><button id="closeFeatures" class="compact sm" data-icon="close" aria-label="关闭"></button></header>
+  <div class="feature-workspace">
+    <section class="feature-library">
+      <div class="tabs"><button id="newFeatures">待重建</button><button id="liveFeatures">已定义</button></div>
+      <div id="featureRows"></div>
+    </section>
+    <section class="feature-stage">
+      <svg id="featureDrawing" role="img" aria-label="板框特征预览" viewBox="0 0 500 430"></svg>
+      <div class="feature-tools"><button class="compact sm" id="focusFeature" title="局部放大" aria-label="局部放大" data-icon="fit"></button><button id="compareFeature" title="叠加原轮廓" aria-pressed="true">原轮廓</button></div>
+      <span id="featureScale"></span>
+    </section>
+    <section id="featureEditor"></section>
+  </div>
+  <footer class="modal-foot"><span id="featureStatus" role="status"></span><span class="spring"></span><button class="standard" id="resetFeatures">重置</button><button class="standard" id="cancelFeatures">取消</button><button class="confirm" id="applyFeatures" disabled>应用到草图</button></footer>
+</dialog>
 </body>
 </html>

@@ -1,5 +1,7 @@
-import { dimensionInputValue, dimensionSymbol, dimensionUnit, drawScene, radialStyles, world } from './canvas.js';
-import { attachChrome, toolKeys } from './chrome.js';
+import { relationTypes } from './auto-relations.js';
+import { createAutomation } from './automation.js';
+import { dimensionInputValue, dimensionSymbol, dimensionUnit, drawScene, radialStyles, revealAdditions, world } from './canvas.js';
+import { attachChrome } from './chrome.js';
 import {
 	clicksRequired,
 	corner,
@@ -17,10 +19,13 @@ import {
 	wrapTextRotation,
 } from './commands.js';
 import { locksForRound, problems, solveEdit, validateDerivedGeometry } from './constraint-review.js';
+import { detectDefinitionGroups } from './definition-groups.js';
+import { previewDefinition } from './definition-preview.js';
+import { definitionScope } from './definition-scope.js';
 import { detachGeometry, dissolveGeometry, independentMove, insertBlock, makeGroup, relocateSketch, repairDimension, repairRelation, replaceGeometry, shadeContours, sketchStroke } from './draft-tools.js';
 import { curveDomain, equationSymbols, sketchExpression } from './equations.js';
+import { openFeatures } from './feature-dialog.js';
 import { bindFullscreen, legacyViewport } from './fullscreen.js';
-import { planDefinition } from './fully-define.js';
 import { applyGeometryParameters, geometryParameters, parameterDisplay, readParameter } from './geometry-parameters.js';
 /* global eda */
 import {
@@ -61,11 +66,16 @@ import { relationTools, renderPanel, setSectionOpen } from './inspector.js';
 import { loadNative } from './native.js';
 import { drawNumericEntity, numericDrawingFields, numericFamilies } from './numeric-drawing.js';
 import { layers, pcbOutputs, textLayer } from './pcb-layers.js';
+import { openPictureTrace } from './picture-dialog.js';
+import { newTraceSheet } from './picture-trace.js';
+import { placementSummary } from './placement-summary.js';
+import { featureCandidates } from './reconstruction.js';
 import { reviewConstraints } from './repair-dialog.js';
 import {
 	activateSheet,
 	addSheet,
 	deleteSheet,
+	importPCBEdits,
 	projectEntities,
 	referenceSnapSketch,
 	replaceBoardGeometry,
@@ -78,7 +88,10 @@ import {
 	syncSketchReferences,
 	visibleReferences,
 } from './sheets.js';
+import { keyChord, shortcutAction, shortcutLabel, viewActions } from './shortcuts.js';
 import { copySketchSelection, cutSketchSelection, pasteSketchSelection } from './sketch-clipboard.js';
+import { calibratePicture, dragPicture, pictureContains, pictureCorners } from './sketch-picture.js';
+import { transformSketch } from './sketch-transform.js';
 import { nearestSketchPoint, pointSnapPixels, snapCandidates, snapLabel } from './snaps.js';
 import {
 	angleGeometry,
@@ -131,6 +144,7 @@ const w = {
 const undo = [];
 const redo = [];
 let ui;
+let automation;
 let host;
 let native;
 let edaApi = null;
@@ -149,6 +163,9 @@ let pointerRaw = null;
 let overDimension = false;
 let dimensionCurves;
 let referenceCache;
+let pcbReference;
+let referenceSheet;
+let layerRequest = 0;
 const pointPickTools = new Set(['dim', ...relationTools, 'stretch', 'fillet', 'chamfer']);
 let altHeld = false;
 let snapGroupKey = '';
@@ -184,6 +201,8 @@ const mm = k => readParameter(w.f[k], w.d.unit, 'length', w.f.entered?.[k] ? ui.
 const angle = k => readParameter(w.f[k], w.d.unit, 'angle', w.f.entered?.[k] ? ui.prefs.dimensionDecimals : null);
 const selectedEntities = () => w.sel.filter(id => w.d.entities[id]);
 const geometryRefs = () => w.sel.filter(id => w.d.entities[id] || w.d.points[id]);
+const transforming = () => w.tool === 'rotate' || w.tool === 'scale';
+const transformRefs = () => w.sel.filter(id => w.d.entities[id] || w.d.points[id] || w.d.patterns.some(k => k.id === id));
 function mergeSelection(base, ids, toggle) {
 	if (!toggle)
 		return [...new Set([...base, ...ids])];
@@ -198,8 +217,8 @@ function mergeSelection(base, ids, toggle) {
 	return next;
 }
 function loopMembers(d, id, rings) {
-	// Shift+click: the closed ring that contains this edge, matching the tangent/loop chain in
-	// SolidWorks. An edge that belongs to no closed ring selects on its own.
+	// 按住 Shift 点击时，沿当前边选择所在闭环，操作与 SOLIDWORKS 的相切链和闭环选择一致。
+	// 若该边不属于任何闭环，则只选中该边。
 	if (!d.entities[id] && !d.patterns.some(p => p.id === id))
 		return [id];
 	try {
@@ -207,13 +226,17 @@ function loopMembers(d, id, rings) {
 		if (ring)
 			return [...new Set(ring.map(p => p.owner))];
 	}
-	catch { /* A branched or open component simply has no loop to offer. */ }
+	catch { /* 遇到分叉或开放的连通图形时，没有可选闭环。 */ }
 	return [id];
 }
 function allSelectable(d) {
-	// Entities, patterns and stand-alone sketch points. Points that belong to an entity are
-	// reached through that entity, so listing them separately would only flood the chip list.
+	// 只列出实体、阵列和独立草图点。实体所属的点可通过该实体访问，
+	// 无需将每个点单独列为选中项。
 	const owned = new Set(Object.values(d.entities).flatMap(entityPoints));
+	for (const c of d.constraints) {
+		if (c.pasteOrigin)
+			owned.add(c.refs[0]);
+	}
 	return [
 		...Object.keys(d.entities),
 		...d.patterns.map(pattern => pattern.id),
@@ -241,8 +264,8 @@ async function readNativeFonts(api) {
 let fontsCheckedAt = 0;
 let fontsBusy = false;
 async function ensureNativeFonts(force = false) {
-	// Checking on every panel render would hammer the host, and re-rendering on every check
-	// would loop. Throttle, and only repaint when the list actually changed.
+	// 每次绘制面板都检查会频繁调用客户端，而每次检查又重绘会形成循环。
+	// 限制检查频率，并仅在列表实际变化时重绘。
 	if (fontsBusy || (!force && Date.now() - fontsCheckedAt < 3000))
 		return;
 	fontsBusy = true;
@@ -270,8 +293,8 @@ async function refreshNativeFonts() {
 	say(`已读取 ${w.nativeFonts.length} 个 EDA 字体`);
 }
 function reportPreviewError(error) {
-	// draw() runs on every pointer event. Only speak up when the reason changes, and keep the
-	// message latched so a flickering preview cannot spam the status bar or the toast stack.
+	// 每次指针事件都会调用 draw()。仅在错误原因变化时提示，并保留上次消息，
+	// 避免预览反复变化时状态栏和弹出通知不断刷新。
 	const message = error?.message || String(error);
 	if (message === previewError)
 		return;
@@ -281,7 +304,7 @@ function reportPreviewError(error) {
 	ui?.toast?.(message, 'error');
 }
 function clearPreviewError() {
-	// Held for a moment so an alternating preview does not flash the hint bar every frame.
+	// 短暂保留提示，防止预览交替变化时提示栏逐帧闪烁。
 	if (!previewError || Date.now() - previewErrorAt < 900)
 		return;
 	previewError = '';
@@ -291,7 +314,7 @@ function logFailure(error) {
 	try {
 		edaApi?.sys_Log?.add?.(`板框草图：${error?.message || error}`, 'error');
 	}
-	catch { /* Logging must never mask the original failure. */ }
+	catch { /* 记录日志失败时仍须保留原始错误。 */ }
 	fail(error);
 }
 function fail(error) {
@@ -340,6 +363,7 @@ function remember(d) {
 let saveTimer = 0;
 let savePending = false;
 let saveRevision = 0;
+let savedRevision = 0;
 function flushSave(retry = true) {
 	if (saveTimer) {
 		clearTimeout(saveTimer);
@@ -350,6 +374,7 @@ function flushSave(retry = true) {
 	savePending = false;
 	const revision = ++saveRevision;
 	host.save(copy(w.d)).then(() => {
+		savedRevision = Math.max(savedRevision, revision);
 		if (revision === saveRevision && $('hint').textContent === '草图保存失败')
 			say('草图已重新保存');
 	}).catch((error) => {
@@ -366,11 +391,12 @@ function flushSave(retry = true) {
 	});
 }
 function save() {
+	automation.changed();
 	if (!host)
 		return;
-	// save() runs once per committed edit, not per frame, so it is written straight away.
-	// host.save already serialises the writes. Deferring it risked losing the last edit when
-	// the host tears the iframe down without a pagehide.
+	// save() 只在每次提交编辑后执行，无需逐帧调用，因此可以立即写入。
+	// host.save 已将写入操作串行化。若推迟保存，而客户端又在触发 pagehide 前
+	// 就销毁了 iframe，最后一次编辑可能丢失。
 	savePending = true;
 	flushSave();
 }
@@ -405,10 +431,12 @@ function resetSheetTargets(next) {
 			w.detachTarget = null;
 	}
 }
-function accept(d, result, nextSelection, tag, { recordHistory = true } = {}) {
-	const synced = syncSketchReferences(d, s => solveModel(s, null, native));
-	d = synced.book;
-	result = synced.health || result;
+function accept(d, result, nextSelection, tag, { recordHistory = true, synchronized = false } = {}) {
+	if (!synchronized) {
+		const synced = syncSketchReferences(d, s => solveModel(s, null, native));
+		d = synced.book;
+		result = synced.health || result;
+	}
 	if (recordHistory)
 		remember(w.d);
 	w.conflicts = [];
@@ -519,6 +547,9 @@ function defaults() {
 		dx: val(10),
 		dy: '0',
 		scale: '2',
+		keepRelations: true,
+		transformCopy: false,
+		transformCopies: '1',
 		axis: null,
 	};
 }
@@ -590,21 +621,29 @@ function begin(id, preset = recentVariants.get(id)) {
 	}
 	resetTool(
 		id,
-		id === 'select' || drawingTools.includes(id) ? [] : geometryRefs(),
+		id === 'select' || drawingTools.includes(id) ? [] : ['rotate', 'scale'].includes(id) ? transformRefs() : geometryRefs(),
 	);
 	if (id === 'fullyDefine') {
 		w.sel = selectedEntities();
 		w.f.defineScope = w.sel.length ? 'selection' : 'all';
 		w.f.defineMode = 'smart';
-		w.f.defineDatum = 'O';
+		w.f.defineDatumX = w.f.defineDatumY = 'O';
+		w.f.defineSideX = w.f.defineSideY = 'auto';
+		w.f.defineRelations = [...relationTypes];
+		w.f.defineGroups = [];
 		ui.prefs.rightOpen = true;
 	}
 	if (id === 'variables')
 		w.f.variables = w.d.variables || '';
+	if (transforming())
+		ui.prefs.rightOpen = true;
 	if (id === 'insertBlock')
 		w.f.groupId = w.d.groups?.find(g => g.kind === 'block')?.id || '';
-	if (id === 'picture')
+	if (id === 'picture') {
+		w.sel = [];
+		ui.prefs.rightOpen = true;
 		pictureFields(w.d.pictures?.[0]);
+	}
 	if (preset !== undefined && variants[id]?.[preset]) {
 		w.variant = preset;
 		recentVariants.set(id, preset);
@@ -664,8 +703,8 @@ function deleteSheetNow(id) {
 	if (all.length < 2)
 		throw new Error('至少保留一张草图，可清空内容或隐藏它');
 	const wasActive = sheetId(w.d) === id;
-	// deleteSheet returns a fresh document rather than mutating, so it cannot go through
-	// change(); it follows the same accept-the-next-document route as switching sheets.
+	// deleteSheet 返回新文档，不能按 change() 的原地修改流程处理。
+	// 这里沿用切换草图时接收新文档的流程。
 	const next = deleteSheet(copy(w.d), id);
 	const health = solveModel(next, null, native);
 	resetTool('select', []);
@@ -720,40 +759,117 @@ function switchSheet(next) {
 function canvasSketch(d) {
 	return sheetVisible(d) ? d : { ...d, points: { O: d.points.O }, entities: {}, constraints: [], patterns: [], pictures: [], groups: [] };
 }
+const editKeys = () => ui.prefs.readLayersEnabled ? ui.prefs.editLayers : [];
+// 只有显式绑定的原图元才进入当前草图。叠加显示的 PCB 数据保持独立，
+// 撤销编辑或切换草图时也不例外。
+async function reloadLayers(action = 'refresh') {
+	const request = ++layerRequest;
+	const page = sheetId(w.d);
+	const previous = w.d;
+	referenceSheet = page;
+	const selected = ui.prefs.readLayersEnabled ? ui.prefs.readLayers : [];
+	const editing = editKeys();
+	w.referenceSelection = w.referenceSelection.filter(key => !key.startsWith('pcb/'));
+	if (!host)
+		return;
+	host.setEditableLayers(editing);
+	const currentRequest = () => request === layerRequest && sheetId(w.d) === page;
+	try {
+		const { draft, warnings } = selected.length
+			? await host.readLayers(selected, page, action === 'refresh' ? [] : editing)
+			: { draft: null, warnings: [] };
+		if (!currentRequest())
+			return;
+		pcbReference = draft;
+		referenceCache = null;
+		if (warnings.length) {
+			const more = warnings.length > 3 ? `（另有 ${warnings.length - 3} 条提示）` : '';
+			ui.toast(warnings.slice(0, 3).join('。') + more, 'warn', 9000);
+		}
+		if (action === 'settings' && previous === w.d && !placing && (editing.length || w.d.pcbEdits?.length)) {
+			const next = copy(w.d);
+			if (importPCBEdits(next, draft, editing)) {
+				const health = solveModel(next, null, native);
+				resetTool('select', []);
+				accept(next, health, [], '图层读取模式已更新');
+			}
+		}
+	}
+	catch (error) {
+		if (action === 'reread')
+			throw error;
+		if (currentRequest())
+			ui.toast(`读取 PCB 参考层失败：${error.message}`, 'warn', 9000);
+	}
+	if (ready && currentRequest())
+		draw();
+	return pcbReference;
+}
 function referenceView() {
 	if (referenceCache?.book !== w.d) {
 		const references = visibleReferences(w.d);
+		if (pcbReference) {
+			const active = new Set((w.d.pcbEdits || []).map(e => e.id));
+			for (const group of outlines(pcbReference, true)) {
+				if (!active.has(group.e.source))
+					references.set(`pcb/${encodeURIComponent(group.id)}`, { sheet: pcbReference, group, pcb: true });
+			}
+		}
 		referenceCache = { book: w.d, references, snapping: referenceSnapSketch(canvasSketch(w.d), references) };
 	}
 	return referenceCache;
 }
 function scheduleDefinition() {
-	const { defineMode: mode, defineScope: scope, defineDatum: datum } = w.f;
-	const selection = selectedEntities();
-	const key = [scope, mode, datum, ...selection].join('/');
+	const { defineMode: mode, defineScope: scope, defineDatumX: datumX, defineDatumY: datumY, defineSideX: sideX, defineSideY: sideY } = w.f;
+	const selection = scope === 'selection' || scope === 'loop' ? selectedEntities() : [];
+	const groupKey = JSON.stringify([mode, scope, selection]);
+	const previous = w.definition;
+	const reuse = previous?.doc === w.d && previous.groupKey === groupKey;
+	if (!reuse && previous)
+		w.f.defineGroups = [];
+	const confirmed = [...w.f.defineGroups];
+	const options = { scope, mode, selection, datumX, datumY, sideX, sideY, dimensionDecimals: ui.prefs.dimensionDecimals, relations: w.f.defineRelations };
+	const key = JSON.stringify([options, confirmed]);
 	if (w.definition?.doc === w.d && w.definition.key === key)
 		return;
-	const request = { doc: w.d, key };
+	const request = { doc: w.d, key, groupKey, candidates: reuse ? previous.candidates : null };
 	w.definition = request;
 	const stale = () => w.definition !== request || w.tool !== 'fullyDefine' || request.doc !== w.d;
 	setTimeout(async () => {
 		if (stale())
 			return;
 		try {
-			request.plan = await planDefinition(request.doc, { scope, mode, datum, selection, offset: 26 / view().s }, native, stale);
+			const ids = definitionScope(request.doc, scope, selection, w.health);
+			if (mode === 'parametric' && !request.candidates) {
+				request.candidates = detectDefinitionGroups(request.doc, ids);
+				panel(request);
+			}
+			const groups = request.candidates?.filter(group => confirmed.includes(group.id)) || [];
+			options.viewport = view();
+			options.offset = 26 / options.viewport.s;
+			request.plan = await previewDefinition(request.doc, w.health, options, ids, groups, native, stale);
 		}
 		catch (error) {
 			request.error = error.message;
 		}
 		if (!stale()) {
-			panel();
+			panel(request);
 			draw();
 		}
-	}, 0);
+	}, 55);
 }
-function panel() {
-	if (w.tool === 'fullyDefine' && ready)
+function panel(completed) {
+	if (w.tool === 'fullyDefine' && ready) {
 		scheduleDefinition();
+		const plan = w.definition.plan;
+		const badge = $('dof');
+		const count = plan?.health.dof ?? w.health.dof;
+		badge.textContent = plan && plan.added.length
+			? `预览 · ${count ? `剩余 ${count} 自由度` : '完全定义'}`
+			: `原草图 · ${w.health.dof} 自由度`;
+		badge.dataset.state = plan ? (count ? 'under' : 'full') : sketchState();
+		badge.title = badge.textContent;
+	}
 	w.cmds = ui.cmds;
 	$('inspectorTitle').textContent = w.tool === 'select' ? '属性' : ui.cmds[w.tool].name;
 	const references = w.referenceSelection.map(key => referenceView().references.get(key)).filter(Boolean);
@@ -762,17 +878,19 @@ function panel() {
 	if (target && (motionCache?.doc !== w.d || motionCache.id !== target))
 		motionCache = { doc: w.d, id: target, motion: entityMobility(w.d, target) };
 	w.mobility = target ? motionCache.motion : null;
-	renderPanel(detail, { ...w, health, d: canvasSketch(w.d), references, dimensionDecimals: ui.prefs.dimensionDecimals });
+	renderPanel(detail, { ...w, health, d: canvasSketch(w.d), references, dimensionDecimals: ui.prefs.dimensionDecimals, pasteKey: shortcutLabel(ui.prefs.shortcuts.paste) }, !!completed && completed === w.definition);
 	for (const item of detail.querySelectorAll('[data-act^="pick-"]')) {
 		item.classList.toggle('has-error', [...(w.conflicts || []), ...(w.geometryIssue?.ids || [])].includes(item.dataset.act.slice(5)));
 	}
-	// Keep the EDA font list current without making the user press 刷新 every time.
+	// 自动更新 EDA 字体列表，避免用户反复点击刷新。
 	if (w.tool === 'text' || w.d.entities[w.sel[0]]?.kind === 'text')
 		void ensureNativeFonts();
 }
 function render() {
 	if (!ui)
 		return;
+	if (ready && host && referenceSheet !== sheetId(w.d))
+		void reloadLayers();
 	ui.prefs.unit = w.d.unit;
 	ui.applyStyle();
 	ui.refreshControls();
@@ -787,6 +905,9 @@ function render() {
 	$('redo').disabled = !redo.length || placing;
 	$('place').disabled = !ready || placing;
 	$('readBoard').disabled = !ready || placing || !host;
+	$('keyParameters').disabled = !ready || placing || !sheetVisible(w.d);
+	$('featureCount').hidden = w.lastRecognition?.doc !== w.d || !w.lastRecognition?.count;
+	$('restoreBoard').disabled = !ready || placing || !host;
 	$('fullscreen').disabled = !ready || placing;
 	const stateBadge = $('dof');
 	const partial = w.health.partiallyRedundant?.length || 0;
@@ -807,7 +928,7 @@ function render() {
 	$('solverMode').textContent = w.health.backend ?? '';
 	$('solverMode').title = w.health.detail ? `使用补充求解的约束 ${w.health.detail}` : '几何约束求解器';
 	$('solverMode').setAttribute('aria-label', `${$('solverMode').textContent} ${w.health.detail ?? ''}`);
-	canvas.classList.toggle('tool', w.tool !== 'select');
+	canvas.classList.toggle('tool', w.tool !== 'select' || positioningClipboard());
 	panel();
 	draw();
 }
@@ -837,21 +958,47 @@ function dissolveSelected() {
 	resetTool('select', ids);
 	render();
 }
+function pictureValues(pic, precision = null) {
+	const length = value => parameterDisplay(value, w.d.unit, 'length', precision);
+	return {
+		cx: length(pic.x),
+		cy: length(pic.y),
+		pictureWidth: length(pic.width),
+		pictureHeight: length(pic.width * pic.ratio),
+		pictureScale: String(Number((100 * pic.width / (pic.initialWidth ?? pic.width)).toFixed(5))),
+	};
+}
 function pictureFields(picture) {
+	w.special = '';
 	w.picks = [];
 	w.f.pictureId = picture?.id || '';
+	w.f.pictureSizeKey = '';
 	if (picture) {
 		Object.assign(w.f, {
-			cx: parameterDisplay(picture.x, w.d.unit),
-			cy: parameterDisplay(picture.y, w.d.unit),
-			pictureWidth: parameterDisplay(picture.width, w.d.unit),
+			...pictureValues(picture),
 			angle: aval(picture.angle),
-			pictureOpacity: String(picture.opacity * 100),
+			pictureOpacity: String(Number((picture.opacity * 100).toFixed(5))),
 			pictureVisible: picture.visible !== false,
+			length: '',
 		});
 	}
-	for (const key of ['cx', 'cy', 'pictureWidth', 'angle'])
+	for (const key of ['cx', 'cy', 'pictureWidth', 'pictureHeight', 'pictureScale', 'angle', 'length'])
 		delete w.f.entered[key];
+}
+function locatePicture(pic, onlyIfClipped = false) {
+	if (!pic.visible)
+		throw new Error('请先显示图片');
+	const [a, b, c, d] = pictureCorners(pic);
+	const v = view();
+	const width = Math.abs(b.x - a.x) + Math.abs(d.x - a.x);
+	const height = Math.abs(b.y - a.y) + Math.abs(d.y - a.y);
+	const midpoint = mix(a, c, 0.5);
+	if (onlyIfClipped && (Math.abs(midpoint.x - center.x) + width / 2) * v.s < v.w / 2 - 10
+		&& (Math.abs(midpoint.y - center.y) + height / 2) * v.s < v.h / 2 - 10) {
+		return;
+	}
+	center = midpoint;
+	zoom = clamp(zoom / v.s * 0.8 * Math.min(v.w / width, v.h / height), 0.005, 1000);
 }
 async function importPicture(file) {
 	if (!['image/png', 'image/jpeg', 'image/webp', 'image/gif'].includes(file.type) || file.size > 6000000)
@@ -864,45 +1011,85 @@ async function importPicture(file) {
 	preview.height = Math.max(1, Math.round(bitmap.height * ratio));
 	preview.getContext('2d').drawImage(bitmap, 0, 0, preview.width, preview.height);
 	bitmap.close();
-	const data = preview.toDataURL('image/webp', 0.82);
+	// 线稿优先无损存储，保留细线和孔边缘。照片仍沿用原有的存储上限。
+	const lossless = preview.toDataURL('image/png');
+	const data = lossless.length <= 600000 && (origin.pictures || []).reduce((sum, pic) => sum + pic.data.length, lossless.length) <= 1000000
+		? lossless
+		: preview.toDataURL('image/webp', 0.82);
 	if (data.length > 600000 || origin !== w.d || w.tool !== 'picture')
 		throw new Error('图片超过草图存储限制，或草图已切换');
 	const placed = change('已导入草图图片', (d) => {
 		d.pictures ??= [];
 		if (d.pictures.reduce((sum, p) => sum + p.data.length, data.length) > 1000000)
 			throw new Error('本草图图片总大小超出存储限制');
-		const picture = { id: `i${++d.seq}`, name: file.name, data, x: 0, y: 0, width: 30, ratio: preview.height / preview.width, angle: 0, opacity: 0.5, visible: true };
+		const picture = { id: `i${++d.seq}`, name: file.name, data, x: 0, y: 0, width: 30, initialWidth: 30, ratio: preview.height / preview.width, angle: 0, opacity: 0.5, visible: true };
 		d.pictures.push(picture);
 		return picture;
 	});
 	pictureFields(placed);
+	locatePicture(placed, true);
 	panel();
+	draw();
+	say('拖动图片移动，拖动角点等比缩放');
 }
-function applyPicture() {
+function draftPicture() {
 	const source = w.d.pictures?.find(pic => pic.id === w.f.pictureId);
 	if (!source)
 		throw new Error('请先导入草图图片');
-	const [first, second] = w.picks;
-	let p = xy(mm('cx'), mm('cy'));
-	let width = mm('pictureWidth');
-	const opacity = Number(w.f.pictureOpacity) / 100;
-	const rotation = angle('angle');
-	if (first && second) {
-		const draftLength = dist(first, second);
-		if (draftLength < 1e-7 || !(mm('length') > 0))
-			throw new Error('校准距离须大于零，并拾取两个不同位置');
-		const scale = mm('length') / draftLength;
-		p = add(first, mul(sub(p, first), scale));
-		width *= scale;
+	const initialWidth = source.initialWidth ?? source.width;
+	let width = source.width;
+	if (w.f.pictureSizeKey === 'pictureScale')
+		width = initialWidth * readParameter(w.f.pictureScale, w.d.unit, 'ratio') / 100;
+	else if (w.f.pictureSizeKey === 'pictureHeight')
+		width = mm('pictureHeight') / source.ratio;
+	else if (w.f.pictureSizeKey === 'pictureWidth')
+		width = mm('pictureWidth');
+	const opacity = readParameter(w.f.pictureOpacity, w.d.unit, 'ratio') / 100;
+	if (!(width > 1e-7 && Number.isFinite(width * source.ratio) && opacity >= 0 && opacity <= 1))
+		throw new Error('图片尺寸须大于零，不透明度须在 0% 至 100%');
+	return {
+		...source,
+		initialWidth,
+		width,
+		opacity,
+		visible: w.f.pictureVisible,
+		x: mm('cx'),
+		y: mm('cy'),
+		angle: w.f.entered.angle ? angle('angle') : source.angle,
+	};
+}
+function commitPicture(pic, message) {
+	const d = copy(w.d);
+	const i = d.pictures.findIndex(p => p.id === pic.id);
+	if (i < 0)
+		throw new Error('请重新选择图片');
+	d.pictures[i] = pic;
+	pictureFields(pic);
+	accept(d, w.health, [], message);
+}
+function applyPicture() {
+	const pic = draftPicture();
+	if (w.special === 'calibratePicture') {
+		if (w.picks.length !== 2)
+			throw new Error('请先在图片上选取两个点');
+		commitPicture(calibratePicture(pic, ...w.picks, mm('length')), '已校准图片，首点位置保持不变');
 	}
-	if (!(width > 0 && opacity >= 0 && opacity <= 1))
-		throw new Error('图片宽度须大于零，透明度须在 0% 至 100%');
-	const picture = change('已更新草图图片', (d) => {
-		const e = d.pictures.find(pic => pic.id === source.id);
-		return Object.assign(e, p, { width, opacity, angle: rotation, visible: w.f.pictureVisible });
-	});
-	pictureFields(picture);
-	panel();
+	else {
+		commitPicture(pic, '已更新草图图片');
+	}
+}
+function picturePreview() {
+	let pic = drag?.picturePreview || draftPicture();
+	if (w.special !== 'calibratePicture')
+		return { pic };
+	const [a, b] = w.picks;
+	if (!a || !b)
+		return { pic, calibration: a && pointerRaw ? [a, pointerRaw] : w.picks };
+	if (!w.f.length.trim())
+		return { pic, calibration: [a, b] };
+	const length = mm('length');
+	pic = calibratePicture(pic, a, b, length);
+	return { pic, calibration: [a, add(a, mul(unit(sub(b, a)), length))] };
 }
 function drawingPreview(d, ids) {
 	return [...ids, ...mirrorNew(d, ids)].flatMap(id => curvePieces(d, d.entities[id]));
@@ -983,7 +1170,7 @@ function sketchState() {
 function checkSketchContours() {
 	w.contourReport = null;
 	const d = canvasSketch(w.d);
-	// Use the same per-layer rules as placement. Open silkscreen strokes cannot close a board.
+	// 沿用放置时的分层规则。开放的丝印线段不能用来闭合板框。
 	const output = pcbOutputs(d);
 	const rings = output.filter(o => o.board || ['slot', 'keepout', 'mask'].includes(o.kind));
 	const message = rings.length
@@ -1035,9 +1222,10 @@ function draw() {
 	const health = definition?.health || drag?.stats || w.health;
 	const redundant = new Set([...(health.redundant || []), ...(health.partiallyRedundant || [])]);
 	const related = d.constraints.filter(c => w.sel.includes(c.id)).flatMap(c => c.refs);
-	const previewSelection = definition && w.f.defineScope === 'loop' ? definition.ids : w.sel;
+	const previewSelection = w.definition?.highlight ?? (definition && w.f.defineScope === 'loop' ? definition.ids : w.sel);
 	const ctx = {
-		selection: [...previewSelection, ...related, ...(textFields?.textPath || []), ...(definition?.added.map(c => c.id) || [])],
+		selection: [...previewSelection, ...related, ...(textFields?.textPath || [])],
+		definitionPreview: !!definition,
 		motion: w.motionOpen && !drag && !dimensionEdit ? w.mobility?.points : null,
 		sheetReferences: referenceView().references,
 		referenceSelection: w.referenceSelection,
@@ -1057,8 +1245,31 @@ function draw() {
 		box: drag?.type === 'box' && drag.moved ? [drag.start, drag.last] : null,
 	};
 	try {
+		if (positioningClipboard()) {
+			const base = w.sketchClipboard.base;
+			const paste = w.special === 'paste';
+			if (pointerRaw && cursor && !drag && !w.f.pastePinned) {
+				w.f.pastePoint = xy(cursor.x, cursor.y);
+				for (const [key, value] of [['pasteX', cursor.x], ['pasteY', cursor.y]]) {
+					const input = detail.querySelector(`[data-field="${key}"]`);
+					w.f[key] = val(value);
+					if (input && input !== document.activeElement)
+						input.value = ui.prefs.dimensionDecimals == null ? w.f[key] : parameterDisplay(value, d.unit, 'length', ui.prefs.dimensionDecimals);
+				}
+			}
+			let target = w.f.pastePoint;
+			try {
+				target = clipboardCoordinates();
+			}
+			catch { /* 用户输入过程中，坐标可能尚未填完整。 */ }
+			ctx.clipboard = {
+				doc: paste || w.sketchClipboard.cut ? clipboardModel() : null,
+				delta: paste ? sub(target, base) : xy(0, 0),
+				target,
+			};
+		}
 		if (drawingTools.includes(w.tool) && w.picks.length && cursor) {
-			const picks = [...w.picks, cursor];
+			const picks = [...w.picks, localPick(cursor)];
 			const n = clicksRequired(w.tool, w.variant);
 			if (picks.length === n || w.tool === 'spline') {
 				try {
@@ -1077,7 +1288,7 @@ function draw() {
 				const ids = drawNumericEntity(draft, w.tool, w.variant, w.picks, w.f, ui.prefs.dimensionDecimals);
 				ctx.preview = drawingPreview(draft, ids);
 			}
-			catch { /* Invalid or unfinished input is handled when the user applies it. */ }
+			catch { /* 输入不完整或无效时，等用户应用后再提示。 */ }
 		}
 		if (w.tool === 'dim' && cursor && !drag) {
 			const refs = geometryRefs();
@@ -1100,7 +1311,7 @@ function draw() {
 		if (w.tool === 'text' && (cursor || w.f.textPath.length) && w.f.text.trim()) {
 			try {
 				const draft = copy(d);
-				const [id] = drawEntity(draft, 'text', 0, [cursor ?? d.points.O], w.f);
+				const [id] = drawEntity(draft, 'text', 0, [localPick(cursor ?? d.points.O)], w.f);
 				ctx.previewText = { doc: draft, entity: draft.entities[id] };
 			}
 			catch {}
@@ -1118,14 +1329,31 @@ function draw() {
 		) {
 			try {
 				const trial = copy(w.d);
-				const out = editGeometry(trial);
-				const ids = ['fillet', 'chamfer'].includes(w.tool) ? [...selectedEntities(), ...out] : out;
-				ctx.preview = ids.flatMap(id => (trial.entities[id] ? curvePieces(trial, trial.entities[id]) : []));
+				if (transforming()) {
+					const options = transformOptions();
+					const out = transformSketch(trial, transformRefs(), options).ids;
+					const groups = transformGroups(trial, out);
+					ctx.transform = { ...options, doc: trial, texts: groups.filter(g => g.e.kind === 'text'), picking: !!w.special };
+					ctx.preview = groups.flatMap(g => g.pieces);
+					ctx.previewPoints = out.map(id => trial.points[id]).filter(Boolean);
+					for (const g of groups) {
+						if (g.e.kind === 'point') {
+							const p = trial.points[g.e.p[0]];
+							ctx.previewPoints.push(g.map ? g.map(p) : p);
+						}
+					}
+				}
+				else {
+					const out = editGeometry(trial);
+					const ids = ['fillet', 'chamfer'].includes(w.tool) ? [...selectedEntities(), ...out] : out;
+					ctx.preview = ids.flatMap(id => (trial.entities[id] ? curvePieces(trial, trial.entities[id]) : []));
+				}
 			}
 			catch (error) {
-				// An edit with no valid result (three edges picked for a corner, a radius that
-				// overruns the edges…) must say why instead of silently drawing nothing.
-				reportPreviewError(error);
+				// 如果编辑无法得到有效结果，例如为圆角选了三条边或半径超出边长，
+				// 应告知用户原因，避免预览无故消失。
+				if (!transforming() || !detail.contains(document.activeElement))
+					reportPreviewError(error);
 			}
 			clearPreviewError();
 		}
@@ -1137,19 +1365,28 @@ function draw() {
 					extend(draft, id, pointerRaw);
 					ctx.preview = curvePieces(draft, draft.entities[id]);
 				}
-				catch { /* No intersecting boundary in the hovered direction. */ }
+				catch { /* 当前悬停方向上没有相交的边界。 */ }
 			}
 		}
 		let scene = w.editing ? { ...d, patterns: d.patterns.filter(k => k.id !== w.editing) } : d;
+		if (w.tool === 'picture' && w.f.pictureId && d.pictures?.length) {
+			try {
+				ctx.picture = picturePreview();
+				const pic = ctx.picture.pic;
+				scene = { ...scene, pictures: d.pictures.map(p => p.id === pic.id ? pic : p) };
+				ctx.picks = [];
+			}
+			catch { /* 数值尚未输完时保留原先保存的图片。 */ }
+		}
 		if (w.textEditing && d.entities[w.textEditing.id]) {
 			try {
 				const props = textFromFields(w.textEditing.fields);
 				const e = { ...d.entities[w.textEditing.id], ...props };
 				scene = { ...scene, entities: { ...scene.entities, [e.id]: e }, textProperties: w.textEditing.fields.textProperties };
 			}
-			catch { /* Keep the last valid appearance while the user types. */ }
+			catch { /* 用户输入期间保留上次有效的显示效果。 */ }
 		}
-		drawScene(canvas, v, scene, definition ? { ...ui.prefs, dimensions: true } : ui.prefs, ctx);
+		drawScene(canvas, v, scene, ui.prefs, ctx);
 		if (dimensionEdit)
 			positionDimensionEditor();
 		$('zoom').textContent = `${Math.round(zoom * 100)}%`;
@@ -1188,7 +1425,13 @@ function fit() {
 				});
 			}
 		}
-		catch { /* Keep the rest of the sketch visible if a text reference is unresolved. */ }
+		catch { /* 文字引用无法解析时，继续显示草图中的其他内容。 */ }
+	}
+	for (const pic of d.pictures || []) {
+		if (pic.visible !== false) {
+			for (const { x, y } of pictureCorners(pic))
+				ps.push({ minX: x, maxX: x, minY: y, maxY: y });
+		}
 	}
 	const coords = [...Object.values(d.points), ...references.flatMap(({ sheet, group }) =>
 		group.e.p.map(id => group.map ? group.map(sheet.points[id]) : sheet.points[id]))]
@@ -1437,14 +1680,82 @@ function curveCandidates(d, q, scale, tolerance = 8) {
 	}
 	return found.sort((a, b) => a.distance - b.distance).map(item => item.id);
 }
+let clipboardPreview;
+function positioningClipboard() {
+	return w.special === 'copyBase' || w.special === 'paste';
+}
+function clipboardModel() {
+	const { textProperties, sheetName, unit } = w.d;
+	if (clipboardPreview?.source !== w.sketchClipboard) {
+		const doc = blank();
+		pasteSketchSelection(doc, w.sketchClipboard);
+		clipboardPreview = { source: w.sketchClipboard, doc };
+	}
+	return Object.assign(clipboardPreview.doc, { textProperties, sheetName, unit });
+}
+function clipboardCoordinates() {
+	const { pastePoint, entered } = w.f;
+	return xy(entered.pasteX ? mm('pasteX') : pastePoint.x, entered.pasteY ? mm('pasteY') : pastePoint.y);
+}
+function beginClipboard(phase) {
+	if (!w.sketchClipboard)
+		throw new Error('请先复制草图对象');
+	resetTool('select', phase === 'copyBase' ? w.sel : []);
+	w.special = phase;
+	const { base } = w.sketchClipboard;
+	Object.assign(w.f, { pastePoint: base, pasteX: val(base.x), pasteY: val(base.y), pasteLayer: 'keep' });
+	render();
+	canvas.focus({ preventScroll: true });
+}
+function pasteHint() {
+	const key = shortcutLabel(ui.prefs.shortcuts.paste);
+	return key ? `按 ${key} 粘贴` : '请在设置中绑定粘贴快捷键';
+}
+function cancelClipboard() {
+	const paste = w.special === 'paste';
+	resetTool('select');
+	render();
+	canvas.focus({ preventScroll: true });
+	say(paste ? '已取消粘贴' : `已保留默认基点，${pasteHint()}`);
+}
+function placeClipboard(target) {
+	if (w.special === 'copyBase') {
+		w.sketchClipboard.base = xy(target.x, target.y);
+		resetTool('select');
+		say(`已设基点 (${val(target.x)}, ${val(target.y)}) ${w.d.unit} · ${pasteHint()}`);
+	}
+	else if (w.special === 'paste') {
+		const empty = !Object.keys(w.d.entities).length;
+		const layer = w.f.pasteLayer === 'current' ? w.d.drawLayer || 'board' : null;
+		let expected;
+		const ids = change('已粘贴草图对象及尺寸与关系', (d) => {
+			d.visible = true;
+			const added = pasteSketchSelection(d, w.sketchClipboard, { at: target, layer });
+			expected = Object.entries(d.points).filter(([id]) => !w.d.points[id]).map(([id, p]) => [id, { ...p }]);
+			return added;
+		}, {
+			select: ids => ids,
+			verify(d) {
+				if (expected.some(([id, p]) => dist(d.points[id], p) > 0.0001))
+					throw new Error('粘贴位置与已有约束冲突，请检查尺寸与关系');
+			},
+		});
+		resetTool('select', ids);
+		if (empty)
+			fit();
+	}
+	render();
+	canvas.focus({ preventScroll: true });
+}
 function snappingNow() {
 	return drawingTools.includes(w.tool)
-		|| ['base', 'center'].includes(w.special);
+		|| ['base', 'center'].includes(w.special) || (positioningClipboard() && !w.f.pastePinned);
 }
 function snap(q, advance = 0, options = {}) {
 	if (!ui.prefs.snapEnabled)
 		return q;
-	const list = snapCandidates(referenceView().snapping, q, pointSnapPixels / view().s, options.snap ?? ui.prefs.snap, options.prev ?? w.picks.at(-1), w.tool, {
+	const sketch = w.special === 'copyBase' && w.sketchClipboard.cut ? clipboardModel() : referenceView().snapping;
+	const list = snapCandidates(sketch, q, pointSnapPixels / view().s, options.snap ?? ui.prefs.snap, options.prev ?? w.picks.at(-1), w.tool, {
 		held: options.held ?? heldGuides,
 		width: ui.prefs.guideWidth,
 		exclude: options.exclude,
@@ -1602,16 +1913,22 @@ function apply() {
 	const { tool, variant } = w;
 	const ids = selectedEntities();
 	const refs = geometryRefs();
+	if (transforming()) {
+		const options = transformOptions();
+		let result;
+		change(`已完成${ui.cmds[tool].name}`, (d) => {
+			result = transformSketch(d, transformRefs(), options);
+		}, { verify: d => result.verify(d) });
+		resetTool('select', result.ids);
+		render();
+		return;
+	}
 	if (tool === 'fullyDefine') {
 		const plan = w.definition?.plan;
 		if (!ready || placing || w.special || !plan?.added.length || plan.after || w.definition.doc !== w.d)
 			throw new Error('请先完成定义预览');
 		resetTool('select', []);
-		if (plan.added.some(c => c.dimension)) {
-			ui.prefs.dimensions = true;
-			ui.storePrefs();
-		}
-		accept(plan.d, plan.health, [], `已完全定义 ${plan.ids.length} 个实体 · 新增 ${plan.added.length} 项`);
+		accept(plan.d, plan.health, [], `已完全定义 ${plan.sourceCount ?? plan.ids.length} 个实体 · 新增 ${plan.added.length} 项`);
 		return;
 	}
 	if (tool === 'replace') {
@@ -1777,7 +2094,7 @@ function apply() {
 		`已完成${ui.cmds[tool].name}`,
 		(d) => {
 			result = editGeometry(d);
-			if (['move', 'rotate', 'scale', 'stretch'].includes(tool)) {
+			if (['move', 'stretch'].includes(tool)) {
 				const pts = [
 					...new Set(refs.flatMap(id => (d.entities[id] ? entityPoints(d.entities[id]) : [id]))),
 				].filter(id => id !== 'O');
@@ -1793,6 +2110,52 @@ function apply() {
 	);
 	resetTool('select', result);
 	render();
+}
+function transformOptions() {
+	const { f, tool } = w;
+	const copies = f.transformCopy ? readParameter(f.transformCopies, w.d.unit, 'count') : 0;
+	if (f.transformCopy && copies < 1)
+		throw new Error('副本数须为正整数');
+	return {
+		op: tool,
+		center: xy(mm('cx'), mm('cy')),
+		...(tool === 'rotate' ? { angle: angle('angle') * 180 / Math.PI } : { factor: readParameter(f.scale, w.d.unit, 'ratio') }),
+		copies,
+		keepRelations: f.keepRelations,
+	};
+}
+function transformGroups(d, ids) {
+	const selected = new Set(ids);
+	for (const pattern of d.patterns) {
+		if (selected.has(pattern.id))
+			pattern.seeds.forEach(id => selected.add(id));
+	}
+	return outlines(d, true).filter(g => selected.has(g.id));
+}
+function selectionCenter() {
+	const d = w.d;
+	const ids = transformRefs();
+	const pointBox = p => ({ minX: p.x, maxX: p.x, minY: p.y, maxY: p.y });
+	const boxes = ids.map(id => d.points[id]).filter(Boolean).map(pointBox);
+	for (const g of transformGroups(d, ids)) {
+		for (const piece of g.pieces)
+			boxes.push(physicalBox(piece));
+		if (!g.pieces.length && g.e.p.length) {
+			const p = d.points[g.e.p[0]];
+			boxes.push(pointBox(g.map ? g.map(p) : p));
+		}
+	}
+	if (!boxes.length)
+		throw new Error('请先选择要变换的实体');
+	return xy((Math.min(...boxes.map(b => b.minX)) + Math.max(...boxes.map(b => b.maxX))) / 2, (Math.min(...boxes.map(b => b.minY)) + Math.max(...boxes.map(b => b.maxY))) / 2);
+}
+function setTransformCenter(p) {
+	for (const axis of ['x', 'y']) {
+		const key = `c${axis}`;
+		delete w.f.entered[key];
+		w.f[key] = parameterDisplay(p[axis], w.d.unit);
+	}
+	w.special = '';
 }
 function editGeometry(d) {
 	const { tool, variant } = w;
@@ -1819,19 +2182,8 @@ function editGeometry(d) {
 		});
 		return result;
 	}
-	const c = xy(mm('cx'), mm('cy'));
 	const offset = xy(mm('dx'), mm('dy'));
-	const a = angle('angle');
-	const scale = tool === 'scale' ? numberInput(f.scale, 'mm') : 1;
-	if (!(scale > 0))
-		throw new Error('缩放比例须大于零');
-	const fn = p =>
-		tool === 'rotate'
-			? add(c, polar(dir(sub(p, c)) + a, dist(p, c)))
-			: tool === 'scale'
-				? add(c, mul(sub(p, c), scale))
-				: add(p, offset);
-	const m = transform(d, refs, fn, { duplicate: tool === 'copy', scale });
+	const m = transform(d, refs, p => add(p, offset), { duplicate: tool === 'copy' });
 	result = m.entities.size ? [...m.entities.values()] : refs;
 	return result;
 }
@@ -1851,7 +2203,10 @@ function toggleConstruction() {
 function remove(ids) {
 	if (!ids.length || !sheetVisible(w.d))
 		return;
-	change('已删除', d => erase(d, ids));
+	const edits = w.d.pcbEdits?.filter(edit => edit.members.some(id => ids.includes(id) || w.d.entities[id]?.p.some(p => ids.includes(p))));
+	if (edits?.some(edit => edit.members.some(id => w.d.entities[id] && !ids.includes(id) && !w.d.entities[id].p.some(p => ids.includes(p)))))
+		throw new Error('请选中同一原图元的全部线段再移出草图');
+	change(edits?.length ? '已从草图移除，PCB 原图元保留' : '已删除', d => erase(d, ids));
 }
 function relation(type) {
 	const refs = geometryRefs();
@@ -1979,12 +2334,23 @@ function textAction(id) {
 	draw();
 }
 function act(id, event = null) {
+	if (id === 'clipboardCancel')
+		return cancelClipboard();
+	if (id === 'clipboardOriginal')
+		return placeClipboard(w.sketchClipboard.base);
+	if (id === 'clipboardPosition')
+		return placeClipboard(clipboardCoordinates());
 	if (id === 'fullyDefine')
 		return begin(id);
-	if (id === 'defineDatum' || id === 'defineOrigin' || id === 'recalculateDefinition') {
-		w.special = id === 'defineDatum' && !w.special ? id : '';
+	if (id === 'defineDatum' || id === 'defineDatumY' || id === 'defineOrigin' || id === 'recalculateDefinition' || id === 'defineToggleRelations') {
+		const axis = id === 'defineDatumY' ? 'Y' : 'X';
+		const pick = (id === 'defineDatum' || id === 'defineDatumY') && !(w.special === 'defineDatum' && w.f.defineAxis === axis);
+		w.special = pick ? 'defineDatum' : '';
+		w.f.defineAxis = axis;
 		if (id === 'defineOrigin')
-			w.f.defineDatum = 'O';
+			w.f.defineDatumX = w.f.defineDatumY = 'O';
+		if (id === 'defineToggleRelations')
+			w.f.defineRelations = w.f.defineRelations.length === relationTypes.length ? [] : [...relationTypes];
 		if (id === 'recalculateDefinition')
 			w.definition = null;
 		panel();
@@ -2022,20 +2388,54 @@ function act(id, event = null) {
 		detail.querySelector('#sketchPictureFile').click();
 		return;
 	}
+	if (id === 'tracePicture') {
+		const source = w.d;
+		return openPictureTrace(draftPicture(), source.unit, (sketch) => {
+			if (source !== w.d || !ready || placing)
+				throw new Error('草图已变化，请重新识别');
+			const next = newTraceSheet(source, sketch);
+			const health = solveModel(next, null, native);
+			validateDerivedGeometry(next);
+			pcbOutputs(next);
+			resetTool('select', []);
+			accept(next, health, [], `已从图片生成${sheetName(next)}，可在关键参数中继续编辑`);
+			recognizeBoard(w.d);
+			fit();
+		});
+	}
 	if (id === 'deletePicture') {
 		change('已删除草图图片', (d) => {
 			d.pictures = d.pictures.filter(pic => pic.id !== w.f.pictureId);
 		});
 		pictureFields(w.d.pictures[0]);
 		panel();
+		draw();
+		return;
+	}
+	if (id === 'locatePicture') {
+		locatePicture(draftPicture());
+		draw();
+		return;
+	}
+	if (id === 'cancelCalibration') {
+		w.special = '';
+		w.picks = [];
+		panel();
+		draw();
+		say('已取消校准');
 		return;
 	}
 	if (id === 'calibratePicture') {
-		if (!w.f.pictureId)
-			throw new Error('请先导入草图图片');
+		const pic = draftPicture();
+		if (!pic.visible || !pic.opacity)
+			throw new Error('请先显示图片，并将不透明度设为大于零');
 		w.special = 'calibratePicture';
 		w.picks = [];
-		say('在图片上选取两个已知距离的点');
+		w.f.length = '';
+		panel();
+		draw();
+		canvas.focus({ preventScroll: true });
+		say('选取第一个点，校准后该点保持原位');
 		return;
 	}
 	if (id === 'toggleComb' || id === 'applyComb') {
@@ -2275,6 +2675,12 @@ function act(id, event = null) {
 		render();
 		return;
 	}
+	if (transforming() && ['selectionCenter', 'origin'].includes(id)) {
+		setTransformCenter(id === 'origin' ? w.d.points.O : selectionCenter());
+		panel();
+		draw();
+		return;
+	}
 	if (id === 'origin') {
 		Object.assign(w.f, { cx: '0', cy: '0', centerRef: 'O' });
 		panel();
@@ -2286,7 +2692,7 @@ function act(id, event = null) {
 		w.picks = [];
 		say(
 			{
-				center: '点选阵列或变换中心',
+				center: w.tool === 'scale' ? '点选缩放基点' : '点选旋转中心',
 				axis: '点选镜像轴',
 				axis1: '点选方向一直线',
 				axis2: '点选方向二直线',
@@ -2402,18 +2808,27 @@ function special(q, hit, alt) {
 		const p = nearestSketchPoint(w.d, q, 9 / view().s);
 		if (!p)
 			throw new Error('请靠近一个已有的定义点');
-		f.defineDatum = p.ref;
+		f[`defineDatum${f.defineAxis}`] = p.ref;
 		w.special = '';
 		panel();
 		draw();
 		return;
 	}
 	if (which === 'calibratePicture') {
+		if (w.picks.length === 2)
+			return;
+		if (!pictureContains(draftPicture(), q))
+			throw new Error('请在选中的图片范围内拾取校准点');
+		if (w.picks.length && dist(q, w.picks[0]) < 1e-7)
+			throw new Error('两个校准点不能重合');
 		w.picks.push(q);
+		panel();
 		if (w.picks.length === 2) {
-			w.special = '';
-			say('输入这两个点的实际距离，再更新图片');
-			panel();
+			say('输入两点间的实际距离，按 Enter 确认');
+			detail.querySelector('[data-field="length"]')?.focus();
+		}
+		else {
+			say('选取第二个点');
 		}
 		draw();
 		return;
@@ -2432,7 +2847,12 @@ function special(q, hit, alt) {
 		return;
 	}
 	const p = alt ? q : localPick(snap(q));
-	if (which === 'center') {
+	if (positioningClipboard())
+		return placeClipboard(w.f.pastePinned ? clipboardCoordinates() : p);
+	if (which === 'center' && transforming()) {
+		setTransformCenter(p);
+	}
+	else if (which === 'center') {
 		Object.assign(f, { cx: val(p.x), cy: val(p.y), centerRef: p.ref || null });
 	}
 	else if (['axis', 'axis1', 'axis2'].includes(which)) {
@@ -2502,6 +2922,8 @@ function clickModel(q, hit, dim, event, reference) {
 	}
 	if (w.special)
 		return special(q, hit, event.altKey);
+	if (w.tool === 'picture')
+		return;
 	if (w.tool === 'fullyDefine') {
 		if (w.d.entities[hit])
 			setSelection(hit, w.f.defineScope === 'selection');
@@ -2522,7 +2944,7 @@ function clickModel(q, hit, dim, event, reference) {
 	if (w.tool === 'dim') {
 		const p = hit;
 		const ready = dimensionTypes(w.d, geometryRefs()).length;
-		if (p && (!w.sel.includes(p) || event.ctrlKey)) {
+		if (p && (!w.sel.includes(p) || event.ctrlKey || event.metaKey)) {
 			setSelection(p, true);
 			return;
 		}
@@ -2532,7 +2954,7 @@ function clickModel(q, hit, dim, event, reference) {
 		}
 		return;
 	}
-	if (w.tool === 'dissolve' && w.d.patterns.some(k => k.id === hit)) {
+	if ((w.tool === 'dissolve' || transforming()) && w.d.patterns.some(k => k.id === hit)) {
 		setSelection(hit, true);
 		return;
 	}
@@ -2541,7 +2963,7 @@ function clickModel(q, hit, dim, event, reference) {
 			return;
 		const mod = !!(event.ctrlKey || event.metaKey);
 		if (event.altKey && !dim) {
-			// Alt+click cycles through the curves stacked under the pointer.
+			// 按住 Alt 点击，依次选中指针下方相互重叠的曲线。
 			const candidates = curveCandidates(w.d, q, view().s);
 			if (candidates.length) {
 				const at = candidates.findIndex(id => w.sel.length === 1 && w.sel[0] === id);
@@ -2715,7 +3137,7 @@ canvas.addEventListener('pointerdown', e =>
 		const { hit, dim, reference, region } = hitAt(q, e);
 		const curveHandle = e.target.closest?.('[data-curvature-handle]')?.dataset.curvatureHandle;
 		const pan = e.button === 1 || space;
-		const mode = pan
+		let mode = pan
 			? 'pan'
 			: curveHandle && w.tool === 'select'
 				? 'curvature'
@@ -2737,11 +3159,17 @@ canvas.addEventListener('pointerdown', e =>
 									&& !w.d.entities[hit]?.textStyle?.path?.length
 									&& (w.d.points[hit] || w.d.entities[hit])
 									? 'entity'
-									: !hit && !dim && ['select', 'stretch'].includes(w.tool)
+									: !hit && !dim && !w.special && ['select', 'stretch', 'rotate', 'scale'].includes(w.tool)
 											? 'box'
 											: 'click';
+		if (!pan && positioningClipboard())
+			mode = 'click';
+		if (!pan && transforming() && !w.special && e.target.closest('[data-transform-handle]'))
+			mode = 'transform';
+		const handle = !pan && w.tool === 'picture' && !w.special && e.target.closest('[data-picture-handle]')?.dataset.pictureHandle;
+		const picture = handle ? draftPicture() : null;
 		drag = {
-			type: mode,
+			type: picture ? 'picture' : mode,
 			start,
 			last: start,
 			world: q,
@@ -2756,6 +3184,13 @@ canvas.addEventListener('pointerdown', e =>
 			shift: e.shiftKey,
 			pointer: e.pointerId,
 		};
+		if (picture)
+			Object.assign(drag, { picture, handle: handle === 'move' ? handle : Number(handle), doc: w.d });
+		if (mode === 'transform') {
+			const options = transformOptions();
+			const field = w.tool === 'rotate' ? 'angle' : 'scale';
+			Object.assign(drag, { options, field, old: w.f[field], entered: w.f.entered[field] });
+		}
 		if (mode === 'power') {
 			drag.index = trimGeometry();
 			drag.marked = new Map();
@@ -2793,12 +3228,12 @@ function movePointer(e, altKey = e.altKey) {
 						const marked = chooseTrim(index, id, q, w.variant === 4 ? 'outside' : 'inside', w.variant >= 3 ? w.sel : []);
 						trimHighlight = previewTrim(index.targets.get(id), marked);
 					}
-					catch { /* An uncuttable span has no highlight. */ }
+					catch { /* 不能裁剪的区段不显示高亮。 */ }
 				}
 				draw();
 				return;
 			}
-			if (!snappingNow() && !pointPickTools.has(w.tool) && w.tool !== 'extend' && w.special !== 'defineDatum') {
+			if (!snappingNow() && !pointPickTools.has(w.tool) && w.tool !== 'extend' && w.special !== 'defineDatum' && !(w.special === 'calibratePicture' && w.picks.length === 1)) {
 				showCoords();
 				return;
 			}
@@ -2815,6 +3250,32 @@ function movePointer(e, altKey = e.altKey) {
 		let delta = dragDelta;
 		if (g.type === 'pan') {
 			center = xy(g.base.x - (now.x - g.start.x) / view().s, g.base.y + (now.y - g.start.y) / view().s);
+		}
+		else if (g.type === 'transform') {
+			const { center: pivot, angle, factor } = g.options;
+			let value;
+			if (g.field === 'angle') {
+				const turn = dir(sub(q, pivot)) - dir(sub(g.world, pivot));
+				const degrees = angle + Math.atan2(Math.sin(turn), Math.cos(turn)) * 180 / Math.PI;
+				value = e.shiftKey ? Math.round(degrees / 15) * 15 : Number(degrees.toFixed(3));
+			}
+			else {
+				const ratio = factor * dist(q, pivot) / dist(g.world, pivot);
+				value = Math.max(e.shiftKey ? 0.1 : 0.0001, Number(ratio.toFixed(e.shiftKey ? 1 : 4)));
+			}
+			delete w.f.entered[g.field];
+			w.f[g.field] = String(value);
+			const input = detail.querySelector(`[data-field="${g.field}"]`);
+			if (input)
+				input.value = w.f[g.field];
+		}
+		else if (g.type === 'picture') {
+			g.picturePreview = dragPicture(g.picture, g.handle, dragDelta);
+			for (const [k, value] of Object.entries(pictureValues(g.picturePreview, ui.prefs.dimensionDecimals))) {
+				const input = detail.querySelector(`[data-field="${k}"]`);
+				if (input)
+					input.value = value;
+			}
 		}
 		else if (g.type === 'label') {
 			previewDoc = copy(w.d);
@@ -2834,15 +3295,15 @@ function movePointer(e, altKey = e.altKey) {
 			const pts = [
 				...new Set(refs.flatMap(id => (d.entities[id] ? entityPoints(d.entities[id]) : [id]))),
 			].filter(id => id !== 'O' && d.points[id]);
-			// Snap the dragged geometry itself: the point nearest the grab position becomes the
-			// anchor, and the whole move is offset so that anchor lands exactly on the candidate.
+			// 直接捕捉被拖动的几何。以最靠近按下位置的点为锚点，
+			// 整体调整位移，使锚点准确落在候选捕捉点上。
 			if (!g.anchor || !d.points[g.anchor] || !pts.includes(g.anchor))
 				g.anchor = pts.length ? pts.reduce((best, id) => (dist(d.points[id], g.world) < dist(d.points[best], g.world) ? id : best), pts[0]) : null;
 			if (g.anchor) {
 				const exclude = new Set([...pts, ...refs]);
 				const target = add(d.points[g.anchor], dragDelta);
-				// Dragging snaps to discrete points and alignments only; snapping onto the nearest
-				// point of a passing curve feels sticky and SolidWorks does not do it while moving.
+				// 拖动时只捕捉离散点和对齐线。若捕捉沿途曲线上的最近点，移动时会有黏滞感。
+				// 此处与 SOLIDWORKS 的拖动行为保持一致。
 				const landed = altKey ? null : snap(target, 0, { exclude, shared: false, snap: { ...ui.prefs.snap, nearest: false, tangents: false, angles: false, orthogonal: false } });
 				if (landed?.snapType) {
 					delta = sub(landed, d.points[g.anchor]);
@@ -2900,7 +3361,7 @@ function movePointer(e, altKey = e.altKey) {
 }
 canvas.addEventListener('pointermove', movePointer);
 function refreshSnapPreview() {
-	// Alt or F3 can change while the pointer stays still, just before release.
+	// 松开鼠标前，即使指针未移动，Alt 或 F3 的状态也可能改变。
 	if (drag?.lastMove)
 		movePointer(drag.lastMove, altHeld);
 	else
@@ -2925,6 +3386,26 @@ function endDrag(e, cancel = false) {
 	snapMark = null;
 	if (canvas.hasPointerCapture(g.pointer))
 		canvas.releasePointerCapture(g.pointer);
+	if (g.type === 'transform') {
+		if (cancel) {
+			w.f[g.field] = g.old;
+			w.f.entered[g.field] = g.entered;
+		}
+		panel();
+		draw();
+		return;
+	}
+	if (g.type === 'picture') {
+		if (!cancel && g.doc === w.d && w.tool === 'picture' && g.picture.id === w.f.pictureId && dist(g.start, local(e)) > 3) {
+			const pic = dragPicture(g.picture, g.handle, sub(world(local(e), view()), g.world));
+			commitPicture(pic, g.handle === 'move' ? '已移动图片' : '已等比缩放图片');
+		}
+		else {
+			panel();
+			draw();
+		}
+		return;
+	}
 	if (cancel) {
 		dimensionTap = null;
 		if (g.type === 'pan')
@@ -2935,7 +3416,7 @@ function endDrag(e, cancel = false) {
 	if (g.type === 'label' && !g.moved && !g.ctrl && e.button === 0) {
 		const previous = dimensionTap;
 		dimensionTap = { id: g.dim, doc: w.d, at: e.timeStamp, p: g.start };
-		// Redrawing the SVG on selection replaces the original browser click target.
+		// 选中后重绘 SVG 会替换浏览器原先的点击目标。
 		if (previous?.id === g.dim && previous.doc === w.d && e.timeStamp - previous.at <= 500 && dist(previous.p, g.start) <= 5) {
 			dimensionTap = null;
 			openDimensionEditor(g.dim);
@@ -3103,6 +3584,8 @@ detail.addEventListener('contextmenu', (e) => {
 		showEntityMenu(e, item.dataset.act.slice(5));
 });
 function rightClick(e, hit) {
+	if (positioningClipboard())
+		return cancelClipboard();
 	if (w.tool === 'spline' && w.picks.length >= 2) {
 		finishStroke(true);
 	}
@@ -3156,11 +3639,43 @@ detail.addEventListener('click', (e) => {
 	if (b)
 		guard(() => act(b.dataset.act, e));
 });
+function highlightDefinition(row) {
+	const request = w.definition;
+	if (!request)
+		return;
+	const group = request.candidates?.find(g => g.id === row?.dataset.groupPreview);
+	const rule = request.plan?.added.find(c => c.id === row?.dataset.rulePreview);
+	if (group) {
+		const patterns = request.plan?.d.patterns.filter(k => k.seeds.includes(group.ids[0])) || [];
+		request.highlight = [...group.ids, ...patterns.map(k => k.id)];
+	}
+	else {
+		request.highlight = rule ? [rule.id, ...rule.refs] : null;
+	}
+	draw();
+}
+for (const event of ['pointerover', 'pointerout']) {
+	detail.addEventListener(event, (e) => {
+		if (!w.definition)
+			return;
+		const row = e.target.closest('[data-group-preview],[data-rule-preview]');
+		if (row && !row.contains(e.relatedTarget))
+			highlightDefinition(event === 'pointerover' ? row : null);
+	});
+}
 function controlChange(e) {
 	const input = e.target;
 	const k = input.dataset.field;
 	if (!k)
 		return;
+	if (k.startsWith('defineRelation-') || k.startsWith('defineGroup-')) {
+		const list = k.startsWith('defineGroup-') ? 'defineGroups' : 'defineRelations';
+		const id = k.slice(k.indexOf('-') + 1);
+		w.f[list] = input.checked ? [...w.f[list], id] : w.f[list].filter(key => key !== id);
+		panel();
+		draw();
+		return;
+	}
 	if (k === 'pictureId') {
 		pictureFields(w.d.pictures?.find(pic => pic.id === input.value));
 		panel();
@@ -3185,7 +3700,7 @@ function controlChange(e) {
 				const size = entered(input.value) * (key === 'radius' ? 2 : 0.5);
 				detail.querySelector(`[data-field="num-${other}"]`).value = parameterDisplay(size, w.d.unit, 'length', ui.prefs.dimensionDecimals);
 			}
-			catch { /* The field may contain a partially typed number. */ }
+			catch { /* 输入框中的数字可能尚未输完。 */ }
 		}
 		draw();
 		return;
@@ -3229,7 +3744,7 @@ function controlChange(e) {
 					derived(get('overall'), length('length') + width);
 			}
 		}
-		catch { /* An unfinished number will be validated when the parameters are applied. */ }
+		catch { /* 应用参数时再校验尚未输完的数字。 */ }
 		return;
 	}
 	if (['editDim', 'pointX', 'pointY'].includes(k)) {
@@ -3282,10 +3797,38 @@ function controlChange(e) {
 		return;
 	w.f[k] = input.type === 'checkbox' ? input.checked : input.value;
 	w.f.entered[k] = true;
-	if (k === 'defineScope' || k === 'defineMode') {
+	if (k === 'pasteX' || k === 'pasteY') {
+		w.f.pastePinned = true;
+		say('坐标已锁定 · 输入框内按 Enter 确认 · Esc 取消');
+	}
+	if (w.tool === 'picture' && ['pictureWidth', 'pictureHeight', 'pictureScale'].includes(k)) {
+		w.f.pictureSizeKey = k;
+		try {
+			const values = pictureValues(draftPicture(), ui.prefs.dimensionDecimals);
+			for (const other of ['pictureWidth', 'pictureHeight', 'pictureScale']) {
+				if (other === k)
+					continue;
+				delete w.f.entered[other];
+				w.f[other] = values[other];
+				detail.querySelector(`[data-field="${other}"]`).value = values[other];
+			}
+		}
+		catch { /* 允许暂时保留未完成的输入，直到用户应用。 */ }
+	}
+	if (w.special === 'calibratePicture' && k === 'length') {
+		const output = detail.querySelector('[data-calibration-result]');
+		try {
+			const { pic } = picturePreview();
+			const size = n => ui.prefs.dimensionDecimals == null ? val(n) : parameterDisplay(n, w.d.unit, 'length', ui.prefs.dimensionDecimals);
+			output.textContent = input.value.trim() ? `校准后 ${size(pic.width)} × ${size(pic.width * pic.ratio)} ${w.d.unit}` : '';
+			say('按 Enter 应用校准，Esc 取消');
+		}
+		catch { output.textContent = '请输入大于零的实际距离'; }
+	}
+	if (k === 'pasteLayer')
+		canvas.focus({ preventScroll: true });
+	if (['defineScope', 'defineMode', 'defineSideX', 'defineSideY'].includes(k)) {
 		w.special = '';
-		if (w.f.defineMode === 'quick')
-			w.f.defineDatum = 'O';
 		panel();
 	}
 	if (k === 'angle')
@@ -3302,7 +3845,7 @@ function controlChange(e) {
 		w.issue = '';
 		w.conflicts = [];
 	}
-	if (['two', 'stepMode', 'dimType', 'reference', 'slotLength'].includes(k))
+	if (['two', 'stepMode', 'dimType', 'reference', 'slotLength', 'transformCopy'].includes(k))
 		panel();
 	draw();
 }
@@ -3329,13 +3872,36 @@ detail.addEventListener('change', (e) => {
 		guard(() => controlChange(e));
 });
 detail.addEventListener('keydown', (e) => {
+	if (e.key === 'Escape' && transforming()) {
+		e.preventDefault();
+		e.stopPropagation();
+		begin('select');
+		return;
+	}
+	if (e.key === 'Escape' && w.special === 'calibratePicture') {
+		e.preventDefault();
+		e.stopPropagation();
+		act('cancelCalibration');
+		canvas.focus({ preventScroll: true });
+		return;
+	}
+	if (e.key === 'Escape' && positioningClipboard()) {
+		e.preventDefault();
+		e.stopPropagation();
+		cancelClipboard();
+		return;
+	}
 	if (e.key !== 'Enter' || !e.target.dataset.field)
 		return;
-	if (e.target.tagName === 'TEXTAREA' && !e.ctrlKey)
+	if (e.target.tagName === 'TEXTAREA' && !e.ctrlKey && !e.metaKey)
 		return;
 	e.preventDefault();
 	guard(() => {
 		const k = e.target.dataset.field;
+		if (w.tool === 'picture')
+			return act('apply');
+		if (k === 'pasteX' || k === 'pasteY')
+			return act('clipboardPosition');
 		if (['x', 'y'].includes(k))
 			return act('coord');
 		if (k === 'length' && ['line', 'construction'].includes(w.tool))
@@ -3367,6 +3933,10 @@ $('drawLayer').replaceChildren(...Object.entries(layers).map(([id, name]) => new
 $('drawLayer').onchange = () => guard(() => {
 	const layer = $('drawLayer').value;
 	w.d = { ...w.d, drawLayer: layer };
+	if (w.special === 'paste') {
+		w.f.pasteLayer = 'current';
+		canvas.focus({ preventScroll: true });
+	}
 	if (w.tool === 'text' && !textLayer(layer))
 		resetTool('select', []);
 	save();
@@ -3524,6 +4094,21 @@ $('units').onchange = e =>
 			if (String(next[k] ?? '').trim())
 				next[k] = format(numberInput(next[k], old), u);
 		}
+		if (positioningClipboard()) {
+			next.pastePoint = clipboardCoordinates();
+			next.pasteX = format(next.pastePoint.x, u);
+			next.pasteY = format(next.pastePoint.y, u);
+			next.entered = {};
+		}
+		if (w.tool === 'picture' && w.f.pictureId) {
+			next.entered = { ...w.f.entered };
+			for (const k of ['cx', 'cy', 'pictureWidth', 'pictureHeight', 'length']) {
+				if (String(w.f[k] ?? '').trim()) {
+					next[k] = parameterDisplay(mm(k), u);
+					delete next.entered[k];
+				}
+			}
+		}
 		w.f = next;
 		w.d = { ...w.d, unit: u };
 		ui.prefs.unit = u;
@@ -3531,28 +4116,64 @@ $('units').onchange = e =>
 		save();
 		render();
 	});
+function recognizeBoard(doc) {
+	try {
+		const count = featureCandidates(doc).length;
+		w.lastRecognition = { doc, count };
+		$('featureCount').textContent = String(count);
+		$('featureCount').hidden = !count;
+	}
+	catch {
+		// 识别失败时仍须允许打开板框进行修复。
+		$('featureCount').hidden = true;
+		ui.toast('部分特征识别失败，请检查轮廓后再打开关键参数', 'warn');
+	}
+}
+$('keyParameters').onclick = () => guard(() => {
+	if (!ready || placing || !sheetVisible(w.d))
+		return;
+	const doc = w.d;
+	openFeatures(doc, selectedEntities(), ui, d => solveModel(d, null, native), ({ candidate, health, updates }) => {
+		if (doc !== w.d || placing || !ready)
+			throw new Error('草图已改变，请重新打开关键参数');
+		resetTool('select', []);
+		accept(candidate, health, [], `已更新 ${updates.length} 项板框特征`);
+	});
+});
 async function rereadBoard() {
 	const previous = w.d;
 	const draft = await host.readOutline();
+	const graphics = await reloadLayers('reread');
 	if (previous !== w.d || placing)
 		throw new Error('草图已改变，请再次读取板框');
+	const merged = draft ? replaceBoardGeometry(previous, draft) : copy(previous);
 	if (!draft) {
-		change('已确认 PCB 板框为空，可以放置当前草图', (d) => {
-			d.pcbOutline = '[]';
-			d.pcbReadRevision = host.revision;
-		});
-		return;
+		merged.pcbOutline = '[]';
+		merged.pcbReadRevision = host.revision;
 	}
-	const merged = replaceBoardGeometry(previous, draft);
+	importPCBEdits(merged, graphics, editKeys(), true);
 	const health = solveModel(merged, null, native);
 	resetTool('select', []);
-	const issue = draft.pcbReadIssue;
-	accept(merged, health, [], issue ? `已读取板框，但有警告：${issue}` : '已从 PCB 原坐标读取板框');
+	const issue = draft?.pcbReadIssue;
+	const message = draft ? '已从 PCB 原坐标读取板框' : '已确认 PCB 板框为空，可以放置当前草图';
+	const count = merged.pcbEdits?.length;
+	accept(merged, health, [], issue ? `已读取板框，但有警告：${issue}` : message + (count ? `，可原位编辑 ${count} 个图元` : ''));
+	if (draft && !issue)
+		recognizeBoard(w.d);
 	if (issue)
 		ui.toast(`板框已导入（${draft.pcbReadReport}），但${issue}。修复后再放置到 PCB。`, 'warn', 9000);
 	fit();
 }
 $('readBoard').onclick = () => guard(() => {
+	const summary = $('readReferenceSummary');
+	summary.hidden = !ui.prefs.readLayersEnabled;
+	const editing = editKeys();
+	const names = editing.map(k => layers[k]).join('、');
+	summary.textContent = summary.hidden
+		? ''
+		: names
+			? `重新载入${names}的原图元，覆盖尚未放置的原位修改。可撤销此次读取。`
+			: `同时刷新${ui.prefs.readLayers.map(k => layers[k]).join('、')}的参考图形。`;
 	if (Object.keys(w.d.entities).length)
 		return $('dialogRead').showModal();
 	return rereadBoard();
@@ -3562,6 +4183,27 @@ $('confirmRead').onclick = () => guard(() => {
 	$('dialogRead').close();
 	return rereadBoard();
 });
+async function restorePCB(which = 'initial') {
+	if (!host || placing || !ready || !host.recoveryState(which).canRestore)
+		throw new Error('当前没有可恢复的板框');
+	placing = true;
+	render();
+	say('正在恢复板框…');
+	try {
+		const result = await host.restoreBaseline(w.d, $('locatePlacement').checked, which);
+		void reloadLayers();
+		say(`已恢复板框，草图保持不变${result.viewWarning || ''}`);
+		return result;
+	}
+	catch (error) {
+		fail(error);
+		throw error;
+	}
+	finally {
+		placing = false;
+		render();
+	}
+}
 async function previewSheet() {
 	const request = ++previewSerial;
 	const book = w.d;
@@ -3569,48 +4211,22 @@ async function previewSheet() {
 	const draft = sheets(book).find(s => sheetId(s) === chosen);
 	placementApproval = null;
 	$('confirmPlace').disabled = true;
+	$('confirmPlace').textContent = '放置到 PCB';
+	$('placementTarget').textContent = host.name;
+	$('placementBody').removeAttribute('data-error');
 	$('placementBody').textContent = '正在读取 PCB…';
 	try {
 		const outputs = pcbOutputs(draft);
 		const plan = await host.preview(draft);
 		if (request !== previewSerial || book !== w.d)
 			return;
-		const planned = plan.artworkOnly ? outputs.filter(output => !output.board) : outputs;
-		const board = planned.find(l => l.kind === 'outline');
-		const holes = planned.filter(l => l.kind === 'cutout' || l.kind === 'slot').length;
-		const other = planned.filter(l => !['outline', 'cutout', 'slot'].includes(l.kind)).length;
-		const summary = [];
-		if (board)
-			summary.push('1 个外轮廓');
-		if (board || holes)
-			summary.push(`${holes} 个内槽`);
-		if (other)
-			summary.push(`${other} 个图层图元`);
-		let message = `${host.name} · ${summary.join('、')}。`;
-		if (plan.artworkOnly)
-			message += ' 沿用现有板框。';
-		if (board) {
-			const b = board.segments.map(physicalBox);
-			for (const axis of ['X', 'Y']) {
-				const lo = Math.min(...b.map(box => box[`min${axis}`]));
-				const hi = Math.max(...b.map(box => box[`max${axis}`]));
-				message += ` ${axis} ${format(lo, draft.unit)} 至 ${format(hi, draft.unit)} ${draft.unit}。`;
-			}
-		}
-		const bound = planned.reduce((n, l) => (l.segments || []).reduce((m, p) => Math.max(m, p.errorBound || 0), n), 0);
-		if (bound)
-			message += ` 曲线离散的最大偏差上限 ${Number(bound.toPrecision(3))} mm。`;
+		$('placementBody').replaceChildren(placementSummary(outputs, plan, draft.unit));
 		placementBook = book;
 		placementDraft = draft;
 		placementApproval = plan;
 		$('confirmPlace').textContent = plan.repair ? '确认修复并替换' : plan.artworkOnly ? '放置图层图元' : plan.replace.length ? '替换现有外框' : '放置到 PCB';
-		if (plan.repair)
-			message += ` 原板框诊断：${plan.repair}。将替换原板框及孤立边在内的全部 ${plan.replace.length} 个待修复图元。`;
-		else if (plan.replace.length)
-			message += ` 将替换现有外框的 ${plan.replace.length} 个图元。`;
-		if (plan.preserved)
-			message += ` 保留已有的 ${plan.preserved} 个内轮廓。`;
-		$('placementBody').textContent = message;
+		if (plan.updates?.length && (plan.artworkOnly || !outputs.some(o => o.board)) && outputs.every(o => o.board || o.inPlace))
+			$('confirmPlace').textContent = '原位更新';
 		$('confirmPlace').disabled = false;
 		if (!$('dialogPlacement').open)
 			$('dialogPlacement').showModal();
@@ -3618,6 +4234,7 @@ async function previewSheet() {
 	catch (error) {
 		if (request !== previewSerial)
 			return;
+		$('placementBody').dataset.error = 'true';
 		$('placementBody').textContent = error.message;
 		if (chosen === sheetId(w.d))
 			fail(error);
@@ -3632,7 +4249,7 @@ $('place').onclick = () => guard(() => {
 	return previewSheet();
 });
 $('placementSheet').onchange = () => guard(previewSheet);
-$('cancelPlace').onclick = () => $('dialogPlacement').close();
+$('closePlace').onclick = $('cancelPlace').onclick = () => $('dialogPlacement').close();
 $('dialogPlacement').addEventListener('close', () => {
 	previewSerial++;
 });
@@ -3648,8 +4265,14 @@ $('confirmPlace').onclick = () => guard(async () => {
 	say('正在放置草图…');
 	try {
 		const result = await host.place(placementDraft, placementApproval, placementBook, $('locatePlacement').checked);
+		void reloadLayers();
+		automation.manualPlacement();
 		const allBoard = pcbOutputs(placementDraft).every(l => l.board);
-		const message = allBoard ? `已放置 1 个外轮廓、${result.holes} 个内槽` : `${sheetName(placementDraft)} 已放置到 PCB，共 ${result.total} 个图元`;
+		const message = allBoard
+			? `已放置 1 个外轮廓、${result.holes} 个内槽`
+			: !result.total
+					? '图元无变化，无需重复放置'
+					: `${sheetName(placementDraft)} 已放置到 PCB，共 ${result.total} 个图元${result.updated ? `，其中原位更新 ${result.updated} 个` : ''}`;
 		say(message + result.viewWarning);
 	}
 	catch (error) {
@@ -3677,8 +4300,9 @@ window.addEventListener('keydown', (e) => {
 	}
 	const key = e.key.toLowerCase();
 	const mod = e.ctrlKey || e.metaKey;
-	const clipboardKey = mod && ['c', 'v', 'x'].includes(key) && !e.shiftKey && !e.altKey && !e.isComposing;
-	const historyKey = mod && ['z', 'y'].includes(key) && !e.altKey && !e.isComposing;
+	const action = ui && shortcutAction(ui.prefs.shortcuts, keyChord(e));
+	const clipboardKey = ['copySelection', 'paste', 'cutSelection'].includes(action);
+	const historyKey = action === 'undo' || action === 'redo';
 	if (
 		$('prefs').open
 		|| $('constraintReview')?.open
@@ -3686,10 +4310,14 @@ window.addEventListener('keydown', (e) => {
 		|| $('dialogFontName').open
 		|| $('dialogSheetDelete').open
 		|| $('dialogRead').open
+		|| $('featureDialog').open
+		|| $('traceDialog').open
 		|| $('dialogPlacement').open
+		|| $('aiReviewDialog')?.open
+		|| $('restoreDialog').open
 		|| $('variantMenu').matches(':popover-open')
 		|| e.target.closest('input,textarea')
-		|| (!clipboardKey && !historyKey && e.target.closest('select'))
+		|| (!(mod && (clipboardKey || historyKey)) && e.target.closest('select'))
 		|| e.target.isContentEditable
 		|| !ready
 		|| placing
@@ -3707,11 +4335,11 @@ window.addEventListener('keydown', (e) => {
 		draw();
 		return;
 	}
-	if (key === 'f3') {
+	if (Object.hasOwn(viewActions, action)) {
 		e.preventDefault();
 		if (!e.repeat) {
-			$('snapToggle').click();
-			if (drag?.lastMove)
+			$(action).click();
+			if (action === 'snapToggle' && drag?.lastMove)
 				refreshSnapPreview();
 		}
 		return;
@@ -3723,38 +4351,24 @@ window.addEventListener('keydown', (e) => {
 		guard(() => {
 			if (drag)
 				endDrag(e, true);
-			if (key !== 'v') {
-				const cut = key === 'x';
+			if (action !== 'paste') {
+				const cut = action === 'cutSelection';
 				const fragment = cut
 					? change('已剪切草图对象', d => cutSketchSelection(d, sheetVisible(d) ? w.sel : []), { select: [] })
 					: copySketchSelection(canvasSketch(w.d), w.sel);
-				w.sketchClipboard = fragment;
-				if (cut) {
-					resetTool('select', []);
-					render();
-					canvas.focus({ preventScroll: true });
-				}
+				w.sketchClipboard = { ...fragment, cut };
+				beginClipboard('copyBase');
 				const count = fragment.entities.length + fragment.standalone.length + fragment.patterns.length;
 				const relations = fragment.constraints.filter(c => !c.internal).length;
-				say(`已${cut ? '剪切' : '复制'} ${count} 个草图对象、${relations} 项尺寸与关系`);
+				say(`已${cut ? '剪切' : '复制'} ${count} 个对象、${relations} 项尺寸与关系 · 拾取基点或直接${pasteHint()}`);
 				return;
 			}
-			if (!w.sketchClipboard)
-				throw new Error('请先复制草图对象');
-			const empty = !Object.keys(w.d.entities).length;
-			const ids = change('已粘贴草图对象及尺寸与关系', (d) => {
-				d.visible = true;
-				return pasteSketchSelection(d, w.sketchClipboard);
-			}, { select: ids => ids });
-			resetTool('select', ids);
-			render();
-			if (empty)
-				fit();
-			canvas.focus({ preventScroll: true });
+			beginClipboard('paste');
+			say('单击指定落点 · Enter 原位粘贴 · Esc 取消');
 		});
 		return;
 	}
-	if (mod && key === 'a' && !e.shiftKey && !e.altKey && !e.isComposing) {
+	if (action === 'selectAll') {
 		e.preventDefault();
 		if (e.repeat)
 			return;
@@ -3762,13 +4376,16 @@ window.addEventListener('keydown', (e) => {
 			endDrag(e, true);
 		const ids = allSelectable(canvasSketch(w.d));
 		window.getSelection()?.removeAllRanges();
-		resetTool('select', ids);
+		if (transforming())
+			w.sel = ids;
+		else
+			resetTool('select', ids);
 		render();
 		canvas.focus({ preventScroll: true });
 		say(ids.length ? `已全选 ${ids.length} 个草图对象` : '当前草图没有可选对象');
 		return;
 	}
-	if (mod && key === 'i' && !e.shiftKey && !e.altKey && !e.isComposing) {
+	if (action === 'invertSelection') {
 		e.preventDefault();
 		if (e.repeat)
 			return;
@@ -3785,11 +4402,33 @@ window.addEventListener('keydown', (e) => {
 	}
 	if (historyKey) {
 		e.preventDefault();
-		guard(() => restore(key === 'z' && !e.shiftKey));
+		guard(() => restore(action === 'undo'));
+		return;
+	}
+	if (action === 'deleteSelection') {
+		e.preventDefault();
+		if (!e.repeat)
+			guard(() => act('delete'));
+		return;
+	}
+	if (action && Object.hasOwn(ui.cmds, action)) {
+		e.preventDefault();
+		if (!e.repeat && !drag)
+			guard(() => begin(action));
 		return;
 	}
 	if (mod || e.altKey || e.isComposing)
 		return;
+	if (positioningClipboard() && (key === 'escape' || (key === 'enter' && !e.target.closest('button')))) {
+		e.preventDefault();
+		if (drag)
+			endDrag(e, true);
+		if (key === 'escape')
+			cancelClipboard();
+		else if (!e.repeat)
+			guard(() => placeClipboard(w.sketchClipboard.base));
+		return;
+	}
 	if (key === 'tab' && !e.shiftKey && e.target === canvas && !drag && numericFamilies.includes(w.tool)) {
 		const primary = { line: 'length', construction: 'length', rect: 'width', arc: 'radius', slot: 'width', circle: 'diameter', polygon: 'diameter' };
 		const field = w.tool === 'ellipse' ? 'ellipseA' : `num-${primary[w.tool]}`;
@@ -3802,15 +4441,19 @@ window.addEventListener('keydown', (e) => {
 		}
 	}
 	if (key === 'escape') {
+		if (drag?.type === 'picture' || drag?.type === 'transform')
+			return endDrag(e, true);
 		if (drag)
 			endDrag(e, true);
+		if (w.special === 'calibratePicture')
+			return act('cancelCalibration');
 		if (w.special) {
 			w.special = '';
 			w.picks = [];
 			render();
 			return;
 		}
-		if (w.tool === 'fullyDefine') {
+		if (w.tool === 'fullyDefine' || transforming()) {
 			begin('select');
 			return;
 		}
@@ -3829,9 +4472,9 @@ window.addEventListener('keydown', (e) => {
 			begin('select');
 		return;
 	}
-	if (key === 'delete' || key === 'backspace') {
+	if (key === 'enter' && e.target === canvas && transforming() && !drag && !w.special) {
 		e.preventDefault();
-		guard(() => act('delete'));
+		guard(apply);
 		return;
 	}
 	if (key === 'enter' && w.tool === 'spline') {
@@ -3847,14 +4490,6 @@ window.addEventListener('keydown', (e) => {
 	if (key === ' ') {
 		space = true;
 		e.preventDefault();
-		return;
-	}
-	if (key === 'f')
-		guard(fit);
-	const id = toolKeys[key];
-	if (id) {
-		e.preventDefault();
-		guard(() => begin(id));
 	}
 });
 window.addEventListener('keyup', (e) => {
@@ -3866,13 +4501,19 @@ window.addEventListener('keyup', (e) => {
 		space = false;
 });
 window.addEventListener('blur', () => {
+	if (drag?.type === 'picture')
+		endDrag(null, true);
 	altHeld = false;
 	space = false;
 	pointerRaw = null;
 	snapMark = null;
 	draw();
 });
-window.addEventListener('pagehide', () => flushSave(false));
+window.addEventListener('pagehide', () => {
+	automation?.close();
+	host?.releaseBaseline();
+	flushSave(false);
+});
 document.addEventListener('visibilitychange', () => {
 	if (document.visibilityState === 'hidden')
 		flushSave();
@@ -3884,8 +4525,53 @@ window.addEventListener('resize', () => {
 		draw();
 	}
 });
+automation = createAutomation({
+	book: () => w.d,
+	selection: () => w.sel,
+	solve: d => solveModel(d, null, native),
+	saved: () => !savePending && savedRevision === saveRevision,
+	restore: restorePCB,
+	busy: reviewing => !!(!ready || placing || drag || dimensionEdit || w.tool !== 'select' || w.editing || positioningClipboard()
+		|| document.querySelector(reviewing ? 'dialog[open]:not(#aiReviewDialog)' : 'dialog[open]')
+		|| document.activeElement?.matches('#detail input, #detail textarea')),
+	commit({ candidate, health, summary }) {
+		resetTool('select', []);
+		accept(candidate, health, [], '已应用 AI 修改', { synchronized: true });
+		fit();
+		if (automation.access.autoApply)
+			revealAdditions(canvas, summary.added);
+	},
+	async place({ candidate, proposal }) {
+		placing = true;
+		render();
+		say('正在放置草图…');
+		try {
+			const result = await host.place(candidate, proposal, candidate, $('locatePlacement').checked);
+			void reloadLayers();
+			say(`已放置到 PCB，共 ${result.total} 个图元${result.viewWarning}`);
+			return result;
+		}
+		catch (error) {
+			fail(error);
+			throw error;
+		}
+		finally {
+			placing = false;
+			render();
+		}
+	},
+	fail,
+});
 async function start() {
 	ui = attachChrome({
+		automation,
+		reloadLayers: () => reloadLayers('settings'),
+		host: () => host,
+		editor: () => edaApi,
+		async restore(which) {
+			await restorePCB(which);
+			automation.manualPlacement();
+		},
 		tool: () => w.tool,
 		variant: id => w.tool === id ? w.variant : recentVariants.get(id) ?? (id === 'trim' ? 1 : 0),
 		render,
@@ -3901,6 +4587,8 @@ async function start() {
 		if (api) {
 			host = await openHost(api);
 			w.d = host.sketch;
+			if (host.hasDraft)
+				await host.captureBaseline();
 			if (!host.hasDraft) {
 				try {
 					const draft = await host.readOutline();
@@ -3937,6 +4625,11 @@ async function start() {
 		w.d = synced.book;
 		w.health = synced.health || solveModel(w.d, null, native);
 		w.f = defaults();
+		const graphics = await reloadLayers(host?.hasDraft ? 'refresh' : 'initial');
+		if (!host?.hasDraft && graphics && importPCBEdits(w.d, graphics, editKeys()))
+			w.health = solveModel(w.d, null, native);
+		if (host && !host.hasDraft && w.d.pcbOutline && !w.d.pcbReadIssue)
+			recognizeBoard(w.d);
 		fit();
 		const legacy = host && legacyViewport(api, host, () => ({
 			sketch: w.d,
@@ -3956,6 +4649,7 @@ async function start() {
 			await legacy.receive();
 		bindFullscreen($('fullscreen'), api, fail, legacy);
 		ready = true;
+		automation.start(api, host);
 		render();
 		say(importNote || (Object.keys(w.d.entities).length ? '已载入草图' : '选择绘制工具开始草图'), importError);
 	}

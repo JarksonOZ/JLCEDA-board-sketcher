@@ -1,4 +1,4 @@
-import { add, chains, cross, dir, dist, L, outlines, polar, reverse, sub, validate } from './geometry.js';
+import { add, blank, chains, cross, curvePieces, dir, dist, entityPoints, L, outlines, polar, reverse, sub, validate } from './geometry.js';
 import { lettering, outlineText, resolvedText } from './text-layout.js';
 import { classifyContours, inspectRings, loopInfo, pcbPoint, pcbSource, pointInside } from './topology.js';
 
@@ -47,14 +47,108 @@ function areaPath(loop, clockwise) {
 	}
 	return pcbSource(clockwise === (loop.area < 0) ? edges : edges.slice().reverse().map(reverse));
 }
+function nativeTextOutput(d, g, layer, style) {
+	const t = textPlacement(d, g);
+	const height = t.height / 0.0254;
+	const lineWidth = style.lineWidth === null ? null : style.lineWidth * t.height / (g.e.height * 0.0254);
+	const options = nativeTextStyle(style.font, lineWidth, style.align, style.reverse, style.expansion / 0.0254, height);
+	return { kind: 'text', layer, owner: g.id, source: ['TEXT', ...pcbPoint(t.a), resolvedText(d, g.e), height, t.angle, t.mirror, ...options] };
+}
+function validEditLayer({ kind, key, layer }) {
+	if (kind === 'keepout')
+		return key === 'keepout' && ([1, 2, 12].includes(layer) || (Number.isInteger(layer) && layer >= 15 && layer <= 44));
+	if (kind === 'slot')
+		return key === 'cutout' && layer === 12;
+	return ['text', 'stroke', 'line', 'arc', 'mask'].includes(kind) && textLayer(key) && layerIds[key] === layer;
+}
+function originalOutput(d, edit, members) {
+	const { kind, layer } = edit;
+	const first = members[0];
+	const item = { kind, layer, owner: first.id, inPlace: edit };
+	if (!validEditLayer(edit) || members.some(e => e.layer !== edit.key))
+		throw new Error('原位编辑不能更换 PCB 图层');
+	if (members.some(e => e.construction))
+		throw new Error('原位编辑不能改为构造几何');
+	if (['text', 'line', 'arc'].includes(kind) && (members.length !== 1 || first.kind !== kind))
+		throw new Error('原位编辑不能更换原图元类型');
+	if (kind === 'text') {
+		const style = lettering(first);
+		if (style.mode !== 'native')
+			throw new Error('原位文本不能改为轮廓文字');
+		return { ...nativeTextOutput(d, { id: first.id, e: first }, layer, style), inPlace: edit };
+	}
+	const edges = members.flatMap((e) => {
+		const parts = curvePieces(d, e, 0.004);
+		if (!parts.length)
+			throw new Error('原位图元包含无法输出的成员');
+		return parts.map(p => ({ ...p, owner: e.id }));
+	});
+	if (kind === 'line' || kind === 'arc')
+		return { ...item, segments: edges, source: pcbSource(edges) };
+	if (kind === 'stroke') {
+		const paths = chains(edges);
+		if (paths.length !== 1)
+			throw new Error('原多段线必须保持为一条连续路径');
+		return { ...item, segments: paths[0], source: pcbSource(paths[0]) };
+	}
+	// 同一个 SDK 填充图元或区域可能包含多个分离的外轮廓和内孔。
+	const groups = areaGroups(chains(edges, true));
+	const loops = groups.flat();
+	const source = loops.length === 1 ? pcbSource(loops[0].segments) : groups.flatMap(group => group.map((loop, i) => areaPath(loop, i === 0)));
+	return { ...item, segments: loops.flatMap(loop => loop.segments), source };
+}
+export function inPlaceOutputs(d) {
+	const items = [];
+	const used = new Set();
+	const originals = new Set();
+	for (const edit of d.pcbEdits || []) {
+		const ids = edit.members;
+		if (!edit.id || !Array.isArray(ids) || !ids.length)
+			throw new Error('原位编辑记录不完整');
+		const members = ids.map(id => d.entities[id]).filter(Boolean);
+		if (!members.length)
+			continue;
+		try {
+			if (members.length !== ids.length)
+				throw new Error('原位编辑仅剩部分成员，请撤销删除或解除关联');
+			if (originals.has(edit.id))
+				throw new Error('同一个 PCB 图元有多个原位编辑记录');
+			originals.add(edit.id);
+			// 导入图元组时，其他无关轮廓可能尚未闭合。
+			const part = blank();
+			for (const e of members) {
+				if (used.has(e.id))
+					throw new Error('原位编辑成员重复');
+				used.add(e.id);
+				part.entities[e.id] = e;
+				for (const id of entityPoints(e)) {
+					if (!d.points[id])
+						throw new Error('原位编辑成员缺少定义点');
+					part.points[id] = d.points[id];
+				}
+			}
+			validate(part);
+			items.push(originalOutput(d, edit, members));
+		}
+		catch (error) {
+			error.ids ??= ids;
+			throw error;
+		}
+	}
+	return items;
+}
 export function pcbOutputs(d) {
 	validate(d);
 	const lost = d.constraints.filter(c => c.dangling && !c.reference);
 	if (lost.length)
 		throw Object.assign(new Error(`请先修复或删除失去引用的驱动尺寸 ${lost.map(c => c.id).join('、')}`), { ids: lost.flatMap(c => [c.id, ...c.refs]) });
-	const items = [];
+	const items = inPlaceOutputs(d);
+	const direct = new Set(items.flatMap(item => item.inPlace.members));
 	const areas = new Map();
 	for (const g of outlines(d, false, 0.004)) {
+		// 变换生成的阵列副本有各自独立的输出标识。
+		if (!g.map && direct.has(g.id))
+			continue;
 		const key = g.e.layer || 'board';
 		const layer = layerIds[key];
 		if (!layer)
@@ -81,11 +175,7 @@ export function pcbOutputs(d) {
 				}
 			}
 			else {
-				const t = textPlacement(d, g);
-				const height = t.height / 0.0254;
-				const lineWidth = style.lineWidth === null ? null : style.lineWidth * t.height / (g.e.height * 0.0254);
-				const options = nativeTextStyle(style.font, lineWidth, style.align, style.reverse, style.expansion / 0.0254, height);
-				items.push({ kind: 'text', layer, owner: g.id, source: ['TEXT', ...pcbPoint(t.a), resolvedText(d, g.e), height, t.angle, t.mirror, ...options] });
+				items.push(nativeTextOutput(d, g, layer, style));
 			}
 			continue;
 		}

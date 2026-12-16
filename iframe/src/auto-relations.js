@@ -1,10 +1,10 @@
 import { add, cross, curvePieces, dist, dot, EPS, mix, mul, nearestPiece, nearLine, sub, unit } from './geometry.js';
 
-const order = ['coincident', 'horizontal', 'vertical', 'collinear', 'parallel', 'perpendicular', 'tangent', 'concentric', 'equal', 'symmetric', 'midpoint'];
+export const relationTypes = ['coincident', 'horizontal', 'vertical', 'collinear', 'parallel', 'perpendicular', 'tangent', 'concentric', 'equal', 'symmetric', 'midpoint'];
 const close = (a, b) => dist(a, b) <= EPS;
 const onRound = (r, p) => close(nearestPiece(r.piece, p), p);
 
-// Only actual contact on the finite segment / arc qualifies, never its extension.
+// 只认定线段或圆弧范围内的实际接触，忽略延长线上的接触。
 function touches(a, b) {
 	if (a.kind === 'line') {
 		const foot = nearLine(b.a, a.a, a.b, false);
@@ -23,14 +23,14 @@ function landmarks(e) {
 		return e.p;
 	if (e.kind === 'ellipse' || e.kind === 'ellipseArc')
 		return [e.p[0]];
-	// Internal controls and trimmed-away spline ends are not contour vertices.
+	// 内部控制点和修剪掉的样条端点都不属于轮廓顶点。
 	if (e.kind === 'conic' || (e.kind === 'spline' && !e.range))
 		return [e.p[0], e.p.at(-1)];
 	return [];
 }
 
-// One representative per coincident vertex keeps repeated joints and mirrored
-// points from generating all pairwise combinations.
+// 每组重合顶点只取一个代表点，
+// 避免重复连接点和镜像点之间出现大量两两配对。
 function vertices() {
 	const cells = new Map();
 	const cell = n => Math.floor(n / EPS);
@@ -55,7 +55,8 @@ function vertices() {
 	};
 }
 
-function inferLayer(d, entities, offer) {
+function* inferLayer(d, entities, offer, enabled, pause) {
+	const pairs = ['collinear', 'parallel', 'perpendicular', 'tangent', 'equal'].some(type => enabled.has(type));
 	const index = vertices();
 	const points = [];
 	const curves = [];
@@ -96,11 +97,14 @@ function inferLayer(d, entities, offer) {
 	}
 
 	for (const [i, a] of curves.entries()) {
+		// 点对扫描可能耗时较长，试算首个候选之前也应允许取消。
+		if (i % 16 === 0 && pause?.())
+			yield null;
 		if (a.kind === 'line') {
 			const mid = index.find(a.mid);
 			if (mid && mid.e.id !== a.id)
 				offer('midpoint', [mid.id, a.id]);
-			if (a.construction) {
+			if (a.construction && enabled.has('symmetric')) {
 				for (const v of points) {
 					const foot = nearLine(v.p, a.a, a.b, false);
 					if (close(v.p, foot) || !close(foot, nearLine(v.p, a.a, a.b)))
@@ -111,8 +115,10 @@ function inferLayer(d, entities, offer) {
 				}
 			}
 		}
-		// Choose a single local neighbour per relation. Repeated PCB features
-		// elsewhere on the layer must stay independently editable.
+		if (!pairs)
+			continue;
+		// 每种关系只选一个邻近图元，
+		// 便于独立编辑同层其他位置的重复 PCB 特征。
 		const best = new Map();
 		for (let j = 0; j < i; j++) {
 			const b = curves[j];
@@ -132,8 +138,8 @@ function inferLayer(d, entities, offer) {
 					continue;
 				if (parallel && Math.abs(cross(a.u, delta)) <= EPS)
 					prefer('collinear', gap);
-				// Once the joint is coincident, collinearity contributes a
-				// duplicate row. Parallelism supplies only the missing direction.
+				// 连接点已重合时，共线约束会引入重复方程。
+				// 添加平行关系即可补足方向约束。
 				if (!a.axis || !b.axis) {
 					if (parallel)
 						prefer('parallel', gap);
@@ -145,7 +151,7 @@ function inferLayer(d, entities, offer) {
 			}
 			else {
 				const [first, second] = a.kind === 'line' ? [a, b] : [b, a];
-				if (touches(first, second))
+				if (enabled.has('tangent') && touches(first, second))
 					offer('tangent', [first.id, second.id]);
 				if (first.kind !== 'line' && Math.abs(a.r - b.r) <= EPS && a.construction === b.construction) {
 					const gap = dist(a.a, b.a);
@@ -159,7 +165,11 @@ function inferLayer(d, entities, offer) {
 	}
 }
 
-export function* inferredRelations(d, entityIds, datum = 'O') {
+export function* inferredRelations(d, entityIds, datum = 'O', options = {}, pause) {
+	const { relations = relationTypes, datumX = datum, datumY = datum } = options;
+	const enabled = new Set(relations);
+	if (!enabled.size)
+		return;
 	const layers = new Map();
 	for (const id of new Set(entityIds)) {
 		const e = d.entities[id];
@@ -172,8 +182,14 @@ export function* inferredRelations(d, entityIds, datum = 'O') {
 	}
 	const key = (type, refs) => `${type}:${[...refs].sort().join(',')}`;
 	const seen = new Set(d.constraints.filter(c => !c.reference && !c.dangling).map(c => key(c.type, c.refs)));
-	const buckets = new Map(order.map(type => [type, []]));
+	const buckets = new Map(relationTypes.map(type => [type, []]));
 	function offer(type, refs) {
+		if (!enabled.has(type))
+			return;
+		// 参数化模式下由用户明确选择要关联的孔组。
+		// 查找邻近图元时，跳过用户未选的孔对。
+		if (options.mode === 'parametric' && type === 'equal' && refs.some(id => d.entities[id]?.kind === 'circle'))
+			return;
 		const id = key(type, refs);
 		if (!seen.has(id)) {
 			seen.add(id);
@@ -181,26 +197,28 @@ export function* inferredRelations(d, entityIds, datum = 'O') {
 		}
 	}
 	for (const entities of layers.values())
-		inferLayer(d, entities, offer);
+		yield* inferLayer(d, entities, offer, enabled, pause);
 	for (const bucket of buckets.values())
 		yield* bucket;
-	// An existing vertex at the origin is a better datum than two copies
-	// of the same width and height measured from the opposite corner.
-	if (datum === 'O') {
+	// 若原点处已有顶点，优先用它作为基准，
+	// 避免从对角顶点重复标注相同的宽度和高度。
+	if (datumX === 'O' || datumY === 'O') {
 		const points = new Set([...layers.values()].flat().flatMap(landmarks));
 		for (const id of points) {
 			if (id === 'O')
 				continue;
 			const { x, y } = d.points[id];
-			if (x === 0 && y === 0)
+			if (x === 0 && y === 0 && datumX === 'O' && datumY === 'O' && enabled.has('coincident'))
 				yield { type: 'coincident', refs: ['O', id] };
 		}
 		for (const id of points) {
 			if (id === 'O')
 				continue;
 			const { x, y } = d.points[id];
-			if (x === 0 || y === 0)
-				yield { type: x === 0 ? 'vertical' : 'horizontal', refs: ['O', id] };
+			if (x === 0 && datumX === 'O' && enabled.has('vertical'))
+				yield { type: 'vertical', refs: ['O', id] };
+			if (y === 0 && datumY === 'O' && enabled.has('horizontal'))
+				yield { type: 'horizontal', refs: ['O', id] };
 		}
 	}
 }

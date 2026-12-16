@@ -1,16 +1,22 @@
+import { accessPanel, defaultAccess } from './automation-ui.js';
+import { pcbReferenceColor } from './canvas.js';
 import { variants } from './commands.js';
+import { feedbackPanel } from './feedback.js';
 import { format, units } from './geometry.js';
 import { defaultGestures, gestureDirections } from './gestures.js';
+import { layers } from './pcb-layers.js';
 import { fixedSketchDecimal } from './precision.js';
+import { showRecovery } from './recovery-panel.js';
+import { defaultShortcuts, editActions, isMac, loadShortcuts, shortcutEditor, shortcutLabel, viewActions } from './shortcuts.js';
 import { defaultGuideWidth, guideWidths, markers } from './snaps.js';
 
-export const toolKeys = { v: 'select', l: 'line', r: 'rect', c: 'circle', a: 'arc', d: 'dim', t: 'text' };
 const minLibraryWidth = 48;
+const referenceLayers = ['silkTop', 'silkBottom', 'maskTop', 'maskBottom', 'cutout', 'keepout'];
 const dimensionPlaces = Array.from({ length: 9 }, (_, index) => index);
-const keyByTool = Object.fromEntries(Object.entries(toolKeys).map(([key, tool]) => [tool, key.toUpperCase()]));
+const dimensionModes = { manual: '手动尺寸', selection: '选中相关', key: '主要尺寸', all: '全部尺寸' };
 
-// Choose black or white by contrast against the actual canvas, even if the
-// user has swapped light and dark paper within one theme.
+// 根据与实际画布的对比度选择黑色或白色，
+// 以适应用户在同一主题内调换画布明暗的情况。
 function contrastInk(hex) {
 	const [r, g, b] = [1, 3, 5].map((i) => {
 		const value = Number.parseInt(hex.slice(i, i + 2), 16) / 255;
@@ -19,7 +25,7 @@ function contrastInk(hex) {
 	return 0.2126 * r + 0.7152 * g + 0.0722 * b > 0.179 ? '#000000' : '#ffffff';
 }
 
-// Two solid pixels per arm and a small gap keep the snap marker visible.
+// 十字光标各臂的实线宽度为两像素，中心留出小间隙，避免遮住捕捉标记。
 const crosshair = 'M13 1h2v9h-2zM13 18h2v9h-2zM1 13h9v2H1zM18 13h9v2h-9zM13 13h2v2h-2z';
 const arrow = 'M2 2v18l5-5 4 8 4-2-4-8h7z';
 function pointerImage(path, ink, outline) {
@@ -38,10 +44,13 @@ export function attachChrome(api) {
 		`<rect x="${x - 1.15}" y="${y - 1.15}" width="2.3" height="2.3" fill="currentColor" stroke="none"/>`;
 	const box = (x, y, w, h, r = 0) => `<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="${r}"/>`;
 	const icons = {
+		feedback: p('M5 4h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2h-8l-5 3v-3H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2ZM7 9h10m-10 4h7'),
+		prefAI: p('M8 3v6m8-6v6m-10 0h12v3a6 6 0 0 1-12 0zm6 9v1a2 2 0 0 0 2 2h3a2 2 0 0 0 2-2v-1'),
 		prefSearch: ring(10, 10, 6.5) + p('M15 15l6 6'),
 		prefKeys: box(2, 5, 20, 14, 2) + p('M6 9h.5M10 9h.5M14 9h.5M18 9h.5M6 12h.5M10 12h.5M14 12h.5M18 12h.5M8 15h8'),
 		merge: p('m3 17 6-5m2-1 10-7m-12 8 3-1') + pt(9, 12) + pt(12, 11),
 		undo: p('M9 5 3 11l6 6M4 11h10a6 6 0 0 1 6 6'),
+		history: p('M3 4v6h6M3.6 10a8.5 8.5 0 1 1 .6 6M12 7v5l3 2'),
 		redo: p('m15 5 6 6-6 6m5-6H10a6 6 0 0 0-6 6'),
 		board: p('M3.5 6h8l2-2h5l2 2v5l-2 2v5l-2 2h-13z') + ring(7, 10, 1.4) + p('M9 15h6'),
 		select: p('m5 3 14 9-6.4 1.2-2.4 6.7z'),
@@ -67,6 +76,7 @@ export function attachChrome(api) {
 		noSolveMove: p('M3 12h18m-4-4 4 4-4 4M9 6l4 12'),
 		detach: p('M3 8h6m6 8h6m-7-9-4 10') + pt(9, 8) + pt(15, 16),
 		picture: box(3, 4, 18, 16, 2) + ring(8, 9, 1.5) + p('m4 17 5-4 3 3 4-6 4 6'),
+		trace: p('M8 3H3v5m13-5h5v5M3 16v5h5m8 0h5v-5M7 17v-7a5 5 0 0 1 10 0v7Z') + ring(12, 11, 1.8),
 		ink: p('m5 14 10-11 5 4-10 11-6 2 1-6m8-9 5 4'),
 		shaded: `<path d="M4 17 7 5h11l2 14H6z" fill="currentColor" fill-opacity=".20"/>${p('m8 16 6-9m-2 10 4-6')}`,
 		variables: p('M4 8h16M4 15h16M9 5v6m6 1v6') + pt(9, 8) + pt(15, 15),
@@ -123,6 +133,7 @@ export function attachChrome(api) {
 		fit: p('M4 9V4h5m6 0h5v5m0 6v5h-5m-6 0H4v-5') + box(8.5, 8.5, 7, 7, 0.5),
 		grip: [7.5, 12.5, 17.5].map(y => [9, 15].map(x => ring(x, y, 0.65)).join('')).join(''),
 		sliders: p('M3 7h6m4 0h8M3 17h10m4 0h4') + ring(11, 7, 2) + ring(15, 17, 2),
+		parameters: p('M3 3v6M21 3v6M4 6h16M7 4 4 6l3 2M17 4l3 2-3 2M4 21v-5a4 4 0 0 1 4-4h12v9z') + ring(9, 16.5, 1.6),
 		settings:
 			p(
 				'm10 3-.6 2.4-2.4.9-2-.9-2 3.2 1.6 1.7-.3 2.6L3 14.5l1.8 3.3 2.4-.7 2.1 1.4.6 2.1h4.1l.6-2.2 2.2-1.2 2.1.7 2-3.4-1.6-1.6.1-2.6L21 8.7l-2-3.3-2.1.8-2.2-1L14 3z',
@@ -259,10 +270,10 @@ export function attachChrome(api) {
 		['shaded', '着色轮廓', [], '为闭合区域着色，再点击区域选择轮廓。'],
 		['move', '移动', [], '选择对象，指定基点及目标。'],
 		['copy', '复制', [], '选择对象和位移基点，指定新位置。'],
-		['rotate', '旋转', [], '选择对象，指定中心和角度。'],
-		['scale', '缩放', [], '选择对象，指定基点和比例。'],
+		['rotate', '旋转', [], '选择实体，拾取中心。拖动圆柄或输入角度，正角逆时针。'],
+		['scale', '缩放', [], '选择实体，拾取基点。拖动方柄或输入比例，0.5 缩小一半。'],
 		['stretch', '伸展', [], '框选待移动的端点，再设定位移。'],
-		['convert', '转换实体', [], '点选可见的其他草图几何，转换到当前草图。'],
+		['convert', '转换实体', [], '选择其他草图或 PCB 参考层中的图形，转换到当前草图。'],
 	]);
 	add('尺寸与关系', [
 		['dim', '智能尺寸', ['距离', '角度', '半径', '直径', '弧长'], '选择实体或点，再点画布放置尺寸。'],
@@ -290,7 +301,7 @@ export function attachChrome(api) {
 		['linear', '线性阵列', ['方向一', '方向二'], '选择种子，分别设定方向、数量和间距。'],
 		['polar', '圆周阵列', ['等间距', '角间距'], '选择种子和中心，设定数量、覆盖角和旋转方向。'],
 	]);
-	const initialQuick = ['select', 'dim', 'construction', 'constructionToggle', 'trim', 'offset', 'mirror', 'linear', 'polar'];
+	const initialQuick = ['select', 'dim', 'construction', 'constructionToggle', 'trim', 'offset', 'mirror', 'rotate', 'scale', 'linear', 'polar'];
 	const gestureTools = ['select', 'line', 'arc', 'rect', 'circle', 'slot', 'polygon', 'ellipse', 'spline', 'construction', 'point', 'text', 'dim', 'relations', 'trim', 'extend', 'fillet', 'chamfer', 'offset', 'mirror', 'linear', 'polar'];
 	const previousSide = [
 		'line',
@@ -395,10 +406,14 @@ export function attachChrome(api) {
 		angles: '15° 角度增量',
 	};
 	const defaults = {
-		toolVersion: 9,
+		toolVersion: 10,
+		shortcuts: defaultShortcuts,
 		gesturesEnabled: true,
 		gestures: defaultGestures,
 		snapEnabled: true,
+		readLayersEnabled: false,
+		readLayers: referenceLayers,
+		editLayers: [],
 		snap: Object.fromEntries(Object.keys(snapOptions).map(k => [k, k !== 'angles'])),
 		guideWidth: defaultGuideWidth,
 		theme: 'light',
@@ -412,18 +427,33 @@ export function attachChrome(api) {
 		rightOpen: true,
 		grid: true,
 		dimensions: true,
+		dimensionMode: 'manual',
 		showDefinitionColors: false,
 		dimensionDecimals: null,
 		centers: true,
 		unit: 'mm',
 	};
 	const prefKey = 'board-sketch.workspace.beta1';
+	const shortcutKey = isMac ? 'macShortcuts' : 'shortcuts';
+	const otherKey = isMac ? 'shortcuts' : 'macShortcuts';
+	let otherShortcuts;
 	const clamp = (n, lo, hi) => Math.max(lo, Math.min(hi, n));
 	const minBarHeight = 38;
 	function loadPrefs() {
 		const valid = clone(defaults);
 		try {
 			const data = JSON.parse(localStorage.getItem(prefKey) || '{}');
+			valid.shortcuts = loadShortcuts(data[shortcutKey], cmds);
+			otherShortcuts = data[otherKey];
+			if (Array.isArray(data.readLayers)) {
+				const selected = referenceLayers.filter(key => data.readLayers.includes(key));
+				if (selected.length) {
+					valid.readLayers = selected;
+					valid.readLayersEnabled = data.readLayersEnabled === true;
+					if (Array.isArray(data.editLayers))
+						valid.editLayers = selected.filter(key => data.editLayers.includes(key));
+				}
+			}
 			for (const k of Object.keys(snapOptions)) {
 				if (typeof data.snap?.[k] === 'boolean')
 					valid.snap[k] = data.snap[k];
@@ -434,6 +464,8 @@ export function attachChrome(api) {
 				valid.guideWidth = Number(data.guideWidth);
 			if (dimensionPlaces.includes(data.dimensionDecimals))
 				valid.dimensionDecimals = data.dimensionDecimals;
+			if (typeof data.dimensionMode === 'string' && Object.hasOwn(dimensionModes, data.dimensionMode))
+				valid.dimensionMode = data.dimensionMode;
 			if (['light', 'dark'].includes(data.theme))
 				valid.theme = data.theme;
 			for (const t of ['light', 'dark']) {
@@ -454,6 +486,10 @@ export function attachChrome(api) {
 				valid.side.splice(valid.side.includes('point') ? valid.side.indexOf('point') + 1 : valid.side.length, 0, 'text');
 			if (Number(data.toolVersion || 0) < 4 && !valid.quick.includes('constructionToggle'))
 				valid.quick.splice(valid.quick.indexOf('construction') + 1, 0, 'constructionToggle');
+			if (Number(data.toolVersion || 0) < 10) {
+				const missing = ['rotate', 'scale'].filter(id => !valid.quick.includes(id));
+				valid.quick.splice(valid.quick.includes('mirror') ? valid.quick.indexOf('mirror') + 1 : valid.quick.length, 0, ...missing);
+			}
 			if (Number(data.toolVersion || 0) < 5 && !valid.side.includes('convert'))
 				valid.side.splice(valid.side.includes('mirror') ? valid.side.indexOf('mirror') + 1 : valid.side.length, 0, 'convert');
 			if (Number(data.toolVersion || 0) < 6) {
@@ -483,7 +519,7 @@ export function attachChrome(api) {
 					valid[k] = clamp(data[k], lo, hi);
 			}
 			if (Number(data.toolVersion || 0) < 8) {
-				// Migrate only old defaults. Preserve customized widths, palettes and tool order.
+				// 只迁移旧版默认值，保留用户自定义的宽度、配色和工具顺序。
 				for (const [key, old] of Object.entries({ left: 184, right: 230, bar: 52 })) {
 					if (data[key] === old)
 						valid[key] = defaults[key];
@@ -507,7 +543,8 @@ export function attachChrome(api) {
 	let prefs = loadPrefs();
 	function storePrefs() {
 		try {
-			localStorage.setItem(prefKey, JSON.stringify(prefs));
+			const { shortcuts, ...settings } = prefs;
+			localStorage.setItem(prefKey, JSON.stringify({ ...settings, [shortcutKey]: shortcuts, [otherKey]: otherShortcuts }));
 		}
 		catch {}
 	}
@@ -517,11 +554,11 @@ export function attachChrome(api) {
 	function toolButton(id, place) {
 		const c = cmds[id];
 		const quick = place === 'quick';
-		const key = keyByTool[id];
+		const key = prefs.shortcuts[id];
 		const active = api.variant(id);
 		const mode = variants[id]?.[active];
-		const title = c.name + (mode ? ` · ${mode}` : '') + (key ? ` (${key})` : '');
-		const main = `<button class="${quick ? 'quick-btn' : 'tile'}" data-tool="${id}" aria-pressed="${api.tool() === id}" aria-label="${c.name}" ${key ? `aria-keyshortcuts="${key}"` : ''} title="${title}">${mode ? variantIcon(id, active) : icon(id)}<span class="${quick ? 'caption' : ''}">${c.name}</span></button>`;
+		const title = c.name + (mode ? ` · ${mode}` : '') + (key ? ` (${shortcutLabel(key)})` : '');
+		const main = `<button class="${quick ? 'quick-btn' : 'tile'}" data-tool="${id}" aria-pressed="${api.tool() === id}" aria-label="${c.name}" ${key ? `aria-keyshortcuts="${key.replace('Ctrl+', 'Control+')}"` : ''} title="${title}">${mode ? variantIcon(id, active) : icon(id)}<span class="${quick ? 'caption' : ''}">${c.name}</span></button>`;
 		if (!variants[id]?.length)
 			return main;
 		return `<div class="tool-split">${main}<button class="tool-variants" type="button" data-variants="${id}" aria-label="${c.name}绘制方式" title="${c.name}绘制方式" popovertarget="variantMenu" popovertargetaction="show"></button></div>`;
@@ -543,6 +580,17 @@ export function attachChrome(api) {
 	const snapGroup = $('snapGroup');
 	const snapMenu = $('snapMenu');
 	const snapList = $('snapOptions');
+	const filter = $('dimensionFilter');
+	for (const [value, label] of Object.entries({ ...dimensionModes, hidden: '全部隐藏' }))
+		filter.add(new Option(label, value));
+	filter.onchange = () => {
+		prefs.dimensions = filter.value !== 'hidden';
+		if (prefs.dimensions)
+			prefs.dimensionMode = filter.value;
+		storePrefs();
+		fullRender();
+		filter.blur();
+	};
 	const snapSymbols = { points: 'endpoint', centers: 'center', midpoints: 'midpoint', quadrants: 'quadrant', crossings: 'crossing', nearest: 'nearest', orthogonal: 'horizontal', guides: 'guidePair', angles: 'angle', tangents: 'tangent' };
 	const snapIcon = type => `<svg class="ico" viewBox="-9 -9 18 18" aria-hidden="true"><path d="${markers[type][1]}"/></svg>`;
 	for (const [k, label] of Object.entries(snapOptions)) {
@@ -556,7 +604,7 @@ export function attachChrome(api) {
 		row.append(input, icons, document.createTextNode(label));
 		snapList.append(row);
 	}
-	snapList.title = '多个点重叠时，按 Tab 切换，Shift+Tab 反向切换';
+	snapList.title = `多个点重叠时，按 Tab 切换，${shortcutLabel('Shift+Tab')} 反向切换`;
 	function snapMenuOpen(open) {
 		snapList.hidden = !open;
 		snapMenu.setAttribute('aria-expanded', String(open));
@@ -590,6 +638,16 @@ export function attachChrome(api) {
 	});
 	const closed = new Set();
 	function refreshControls() {
+		for (const id of [...Object.keys(viewActions), 'undo', 'redo']) {
+			const el = $(id);
+			const key = prefs.shortcuts[id];
+			const name = id === 'fullscreen' && el.getAttribute('aria-pressed') === 'true' ? '退出全屏' : viewActions[id] || editActions[id];
+			el.title = name + (key ? ` (${shortcutLabel(key)})` : '');
+			if (key)
+				el.setAttribute('aria-keyshortcuts', key.replace('Ctrl+', 'Control+'));
+			else
+				el.removeAttribute('aria-keyshortcuts');
+		}
 		const quickHTML = [];
 		for (let i = 0; i < prefs.quick.length; i++) {
 			const id = prefs.quick[i];
@@ -643,6 +701,8 @@ export function attachChrome(api) {
 		for (const input of snapList.querySelectorAll('input')) input.checked = prefs.snap[input.dataset.quickSnap];
 		press($('grid'), prefs.grid);
 		press($('dimVis'), prefs.dimensions);
+		filter.value = prefs.dimensions ? prefs.dimensionMode : 'hidden';
+		filter.title = prefs.dimensions ? `尺寸显示 · ${dimensionModes[prefs.dimensionMode]}` : '尺寸已隐藏';
 		$('units').value = prefs.unit;
 	}
 	function applyStyle() {
@@ -726,8 +786,8 @@ export function attachChrome(api) {
 	bindGrip('rightGrip', 'right', 155, 390, -1, false);
 	bindGrip('barGrip', 'bar', minBarHeight, 78, 1, true);
 
-	// The tool strip scrolls horizontally when the tools no longer fit; a normal wheel gesture
-	// over it should push it sideways instead of doing nothing.
+	// 工具栏宽度不足时允许横向滚动。
+	// 鼠标悬停在工具栏上时，将普通滚轮操作转为横向滚动。
 	$('quickTools').addEventListener('wheel', (event) => {
 		const strip = event.currentTarget;
 		if (strip.scrollWidth <= strip.clientWidth || event.shiftKey)
@@ -744,50 +804,42 @@ export function attachChrome(api) {
 		colors: ['sun', '外观与主题'],
 		view: ['dim', '尺寸与单位'],
 		snap: ['magnet', '绘图与捕捉'],
+		recovery: ['history', '板框恢复'],
 		tools: ['sliders', '工具栏'],
 		shortcuts: ['prefKeys', '快捷键与手势'],
+		ai: ['prefAI', '外部 AI'],
+		feedback: ['feedback', '问题与建议'],
 	};
 	const displayOptions = { dimensions: '已创建的尺寸标注', centers: '中心线与中心标记', grid: '网格', showDefinitionColors: '按定义状态着色' };
 	const shortcutGroups = [
-		['工具', Object.entries(toolKeys).map(([key, tool]) => [key.toUpperCase(), cmds[tool].name])],
 		['选择', [
 			['单击', '选择实体或定义点'],
-			['Ctrl+单击', '增加或移除选择'],
-			['Shift+单击', '选择整条闭合轮廓'],
-			['Alt+单击', '穿透选择重叠的下层几何'],
+			[isMac ? '⌘单击' : 'Ctrl+单击', '增加或移除选择'],
+			[shortcutLabel('Shift+单击'), '选择整条闭合轮廓'],
+			[shortcutLabel('Alt+单击'), '穿透选择重叠的下层几何'],
 			['拖框（左→右）', '窗口选择'],
 			['拖框（右→左）', '交叉选择'],
-			['Ctrl+拖框', '追加到当前选择'],
-			['Shift+拖框', '按整条轮廓选择'],
-			['Ctrl+A', '全选当前草图'],
-			['Ctrl+I', '反选当前草图'],
+			[isMac ? '⌘拖框' : 'Ctrl+拖框', '追加到当前选择'],
+			[shortcutLabel('Shift+拖框'), '按整条轮廓选择'],
 			['Esc', '清空选择，再按退出当前工具'],
-			['Del / Backspace', '删除所选实体'],
+			[isMac ? '⌦' : 'Backspace', '删除所选实体'],
 		]],
 		['绘制与捕捉', [
-			['Tab / Shift+Tab', '切换重叠的捕捉候选'],
+			[isMac ? 'Tab / ⇧Tab' : 'Tab / Shift+Tab', '切换重叠的捕捉候选'],
 			['Tab', '绘制时跳到主要尺寸输入'],
-			['Alt', '按住暂时禁用捕捉'],
+			[shortcutLabel('Alt'), '按住暂时禁用捕捉'],
 			['Enter', '结束样条，应用当前编辑'],
 		]],
-		['视图', [
-			['F', '适合窗口'],
-			['F3', '切换对象捕捉'],
-			['F11', '全屏草图'],
+		['视图与编辑', [
 			['空格 + 拖动', '平移画布'],
-		]],
-		['编辑', [
-			['Ctrl+Z', '撤销'],
-			['Ctrl+Y / Ctrl+Shift+Z', '重做'],
-			['Ctrl+C / Ctrl+V', '复制粘贴草图对象、尺寸及关系'],
-			['Ctrl+X', '剪切草图对象、尺寸及关系'],
+			...(isMac ? [] : [['Ctrl+Shift+Z', '重做']]),
 		]],
 	];
 	modal.innerHTML = `<header class="pref-head"><h1 id="prefsTitle">设置</h1>
 		<label class="pref-search">${icon('prefSearch')}<input type="search" id="prefsQuery" placeholder="搜索设置或命令" aria-label="搜索设置或命令" autofocus autocomplete="off"></label>
 		<button id="closePrefs" title="取消设置" aria-label="取消设置">${icon('close')}</button></header>
 		<div class="pref-middle"><nav id="prefsNav" aria-label="设置分类">${Object.entries(pages).map(([id, [symbol, name]]) =>
-			`${id === 'colors' ? '<p>草图</p>' : id === 'tools' ? '<p>操作</p>' : ''}<button data-tab="${id}">${icon(symbol)}${name}</button>`).join('')}</nav>
+			`${id === 'colors' ? '<p>草图</p>' : id === 'tools' ? '<p>操作</p>' : id === 'ai' ? '<p>集成</p>' : ''}<button data-tab="${id}">${icon(symbol)}${name}</button>`).join('')}</nav>
 		<div id="prefsBody"></div></div>
 		<footer class="pref-foot"><button id="resetPrefs">恢复本组默认</button><button id="cancelPrefs">取消</button><button id="savePrefs">应用设置</button></footer>`;
 	const bodyPrefs = $('prefsBody');
@@ -799,7 +851,10 @@ export function attachChrome(api) {
 	let moving = null;
 	let pendingUnit;
 	let widerLeft;
+	let access;
+	const feedback = {};
 	function launchPrefs(next, where, el) {
+		access = { ...api.automation.access };
 		beforePrefs = clone(prefs);
 		pendingUnit = prefs.unit;
 		widerLeft = prefs.left >= 80 ? prefs.left : defaults.left;
@@ -807,10 +862,11 @@ export function attachChrome(api) {
 		zone = where || 'quick';
 		showPage(next);
 		modal.showModal();
+		revealPageTab();
 	}
 	function finishPrefs(save) {
 		if (save && pendingUnit !== prefs.unit) {
-			// The status bar also converts unfinished numeric input. Only commit it on Apply.
+			// 状态栏切换单位时也会换算尚未输完的数值，点击「应用」后才提交。
 			$('units').value = pendingUnit;
 			$('units').dispatchEvent(new Event('change'));
 			if (prefs.unit !== pendingUnit) {
@@ -825,20 +881,33 @@ export function attachChrome(api) {
 		}
 		if (!save && beforePrefs)
 			prefs = beforePrefs;
-		if (save)
+		if (save) {
 			storePrefs();
+			api.automation.configure(access);
+			if (prefs.readLayersEnabled !== beforePrefs.readLayersEnabled
+				|| prefs.readLayers.join() !== beforePrefs.readLayers.join()
+				|| prefs.editLayers.join() !== beforePrefs.editLayers.join()) {
+				void api.reloadLayers();
+			}
+		}
 		modal.close();
 		beforePrefs = null;
 		fullRender();
 		focusReturn?.focus();
 		focusReturn = null;
 	}
+	function revealPageTab() {
+		if (modal.open)
+			modal.querySelector('[data-tab][aria-pressed="true"]')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+	}
+	window.addEventListener('resize', revealPageTab);
 	function showPage(next) {
 		tab = next;
 		query.value = '';
 		moving = null;
 		$('resetPrefs').disabled = false;
 		modal.querySelectorAll('[data-tab]').forEach(b => press(b, b.dataset.tab === tab));
+		revealPageTab();
 		buildPrefs();
 	}
 	const checked = value => value ? 'checked' : '';
@@ -902,7 +971,39 @@ export function attachChrome(api) {
 			};
 		}
 	}
+	function refreshLayerControls() {
+		$('readLayersEnabled').checked = prefs.readLayersEnabled;
+		for (const input of bodyPrefs.querySelectorAll('[data-read-layer]')) {
+			const key = input.dataset.readLayer;
+			const mode = input.closest('.pref-layer').querySelector('select');
+			input.checked = prefs.readLayersEnabled && prefs.readLayers.includes(key);
+			mode.disabled = !input.checked;
+			mode.value = !input.checked ? 'off' : prefs.editLayers.includes(key) ? 'edit' : 'reference';
+		}
+	}
 	function buildPrefs() {
+		const independent = tab === 'recovery' || tab === 'feedback';
+		const closeOnly = independent && pendingUnit === prefs.unit
+			&& JSON.stringify(beforePrefs) === JSON.stringify(prefs) && JSON.stringify(access) === JSON.stringify(api.automation.access);
+		$('resetPrefs').hidden = independent;
+		$('savePrefs').hidden = closeOnly;
+		$('cancelPrefs').textContent = closeOnly ? '关闭' : '取消';
+		if (tab === 'feedback') {
+			bodyPrefs.scrollTop = 0;
+			feedbackPanel(bodyPrefs, feedback, api.editor());
+			return;
+		}
+		if (tab === 'recovery') {
+			bodyPrefs.scrollTop = 0;
+			$('resetPrefs').disabled = true;
+			showRecovery(bodyPrefs, api.host(), api.restore);
+			return;
+		}
+		if (tab === 'ai') {
+			bodyPrefs.scrollTop = 0;
+			accessPanel(bodyPrefs, access, api.automation);
+			return;
+		}
 		bodyPrefs.scrollTop = 0;
 		if (tab === 'colors') {
 			appearance();
@@ -913,7 +1014,14 @@ export function attachChrome(api) {
 				<label class="pref-line">小数位<select id="dimensionDecimals"><option value="">自动</option>${dimensionPlaces.map(places =>
 					`<option value="${places}" ${places === prefs.dimensionDecimals ? 'selected' : ''}>${places} 位</option>`).join('')}</select></label></div>
 				<div class="pref-examples mono" id="unitSamples" aria-live="polite"></div>
-				<hr><h3>画布显示</h3><div class="pref-pair">${Object.entries(displayOptions).map(([k, label]) => checkbox(k, label)).join('')}</div>`;
+				<hr><h3>画布显示</h3>
+				<label class="pref-line">尺寸显示范围<select id="prefDimensionMode">${Object.entries(dimensionModes).map(([id, label]) =>
+					`<option value="${id}" ${prefs.dimensionMode === id ? 'selected' : ''}>${label}</option>`).join('')}</select></label>
+				<div class="pref-pair">${Object.entries(displayOptions).map(([k, label]) => checkbox(k, label)).join('')}</div>`;
+			$('prefDimensionMode').onchange = (e) => {
+				prefs.dimensionMode = e.target.value;
+				fullRender();
+			};
 			const examples = () => {
 				$('unitSamples').innerHTML = `<span>${sampleLength(36)}</span><span>Ø${sampleLength(6)}</span><span>R${sampleLength(18)}</span>`;
 			};
@@ -929,13 +1037,19 @@ export function attachChrome(api) {
 			};
 		}
 		else if (tab === 'snap') {
-			bodyPrefs.innerHTML = `<div class="pref-line"><h2>绘图与捕捉</h2><kbd>F3</kbd></div>
-				<div class="pref-master">${checkbox('snapEnabled', '启用对象捕捉')}</div>
-				<hr><h3>几何捕捉</h3><div class="pref-pair">${Object.entries(snapOptions).map(([k, label]) =>
+			bodyPrefs.innerHTML = `<section id="snapPage"><h2>绘图与捕捉</h2>
+				<div class="pref-line pref-read"><h3>读取板框</h3>
+					<label class="pref-check"><input type="checkbox" id="readLayersEnabled" ${checked(prefs.readLayersEnabled)}>同时读取其他图层</label></div>
+				<div id="readLayerList">${referenceLayers.map(k =>
+					`<div class="pref-layer"><label class="pref-check"><input type="checkbox" data-read-layer="${k}"><i style="background:${pcbReferenceColor(k, prefs)}"></i>${layers[k]}</label>
+						<select data-read-mode="${k}" aria-label="${layers[k]}读取方式"><option value="off" hidden disabled>不读取</option><option value="reference">仅参考</option><option value="edit">原位编辑</option></select></div>`).join('')}</div>
+				<hr><div class="pref-line pref-read"><h3>几何捕捉</h3><div class="pref-check">${checkbox('snapEnabled', '启用对象捕捉')}${prefs.shortcuts.snapToggle ? `<kbd>${shortcutLabel(prefs.shortcuts.snapToggle)}</kbd>` : ''}</div></div>
+				<div class="pref-pair">${Object.entries(snapOptions).map(([k, label]) =>
 					`<label class="pref-check"><input type="checkbox" data-snap="${k}" ${checked(prefs.snap[k])}>${snapIcon(snapSymbols[k])}${label}</label>`).join('')}</div>
 				<hr><div class="pref-line pref-guide"><h3>延长线吸附范围</h3><div class="pref-segment" id="guideWidth">${Object.entries(guideWidths).map(([width, label]) =>
 					`<button data-width="${width}" title="${label}" aria-pressed="${prefs.guideWidth === Number(width)}">${width} px</button>`).join('')}</div></div>
-				<p class="pref-hint">按住 Alt 暂停捕捉，按 Tab 切换重叠的候选点。</p>`;
+				<p class="pref-hint">按住 Alt 暂停捕捉，按 Tab 切换重叠的候选点。</p></section>`;
+			refreshLayerControls();
 		}
 		else if (tab === 'tools') {
 			bodyPrefs.innerHTML = `<h2>工具栏</h2><div class="pref-line"><select id="zone" aria-label="编辑位置"><option value="quick">顶部工具栏</option><option value="side">左侧工具栏</option></select>
@@ -963,8 +1077,10 @@ export function attachChrome(api) {
 					`<label class="pref-line">向${label}<select data-gesture-binding="${direction}">${gestureTools.map(id =>
 						`<option value="${id}" ${prefs.gestures[direction] === id ? 'selected' : ''}>${cmds[id].name}</option>`).join('')}</select></label>`).join('')}</div>
 				<p class="pref-hint">按住右键划向命令并松开，回到圆环中央松开可取消。</p>
-				<hr><h3>键盘操作</h3>${shortcutGroups.map(([name, rows]) =>
+				<hr><div id="shortcutEditor"></div>
+				<hr><h3>固定操作</h3>${shortcutGroups.map(([name, rows]) =>
 					`<h4>${name}</h4><div class="shortcut-list">${rows.map(([key, action]) => `<div class="pref-line"><span>${action}</span><kbd>${key}</kbd></div>`).join('')}</div>`).join('')}`;
+			shortcutEditor($('shortcutEditor'), prefs.shortcuts, cmds);
 			$('gesturesEnabled').onchange = (e) => {
 				prefs.gesturesEnabled = e.target.checked;
 			};
@@ -1006,15 +1122,20 @@ export function attachChrome(api) {
 		renderList();
 		$(`tool-${id}`).focus();
 	}
-	const topics = [
+	const topics = () => [
+		...['反馈', '报告问题', '功能建议', 'GitHub'].map(label => ({ page: 'feedback', label })),
+		...['初始板框', '备份', '手动恢复点'].map(label => ({ page: 'recovery', label })),
+		...['MCP', '几何范围', '访问权限', '连接状态', '外部调用', '提交修改预览', '放置到 PCB'].map(label => ({ page: 'ai', label })),
 		...Object.entries(pages).map(([page, [, label]]) => ({ page, label })),
 		...['浅色', '深色', '色盘与 RGB 颜色'].map(label => ({ page: 'colors', label })),
 		...Object.entries(roleNames).map(([color, label]) => ({ page: 'colors', color, label })),
-		...['长度单位', '小数位', ...Object.values(displayOptions)].map(label => ({ page: 'view', label })),
-		...['启用对象捕捉', '延长线吸附范围', ...Object.values(snapOptions)].map(label => ({ page: 'snap', label })),
+		...['长度单位', '小数位', '尺寸显示范围', ...Object.values(dimensionModes), ...Object.values(displayOptions)].map(label => ({ page: 'view', label })),
+		...['读取板框', '同时读取其他图层', '不读取', '仅参考', '原位编辑', ...referenceLayers.map(k => layers[k]), '启用对象捕捉', '延长线吸附范围', ...Object.values(snapOptions)].map(label => ({ page: 'snap', label })),
 		...['顶部工具栏', '左侧工具栏', '单列与双列'].map(label => ({ page: 'tools', label })),
 		...Object.entries(cmds).map(([tool, command]) => ({ page: 'tools', tool, label: command.name })),
 		{ page: 'shortcuts', label: '鼠标四向手势' },
+		...Object.entries({ ...viewActions, ...editActions, ...Object.fromEntries(Object.entries(cmds).map(([id, cmd]) => [id, cmd.name])) })
+			.map(([binding, name]) => ({ page: 'shortcuts', binding, label: `${name} 快捷键  ${shortcutLabel(prefs.shortcuts[binding]) || '未设置'}` })),
 		...shortcutGroups.flatMap(([, list]) => list.map(([key, action]) => ({ page: 'shortcuts', label: `${action}  ${key}`, shortcut: key }))),
 	];
 	query.oninput = () => {
@@ -1023,7 +1144,7 @@ export function attachChrome(api) {
 			return showPage(tab);
 		$('resetPrefs').disabled = true;
 		bodyPrefs.scrollTop = 0;
-		bodyPrefs.innerHTML = topics.map(({ page, label, tool }, i) => {
+		bodyPrefs.innerHTML = topics().map(({ page, label, tool }, i) => {
 			if (!label.toLowerCase().includes(term) && !tool?.toLowerCase().includes(term))
 				return '';
 			return `<button class="pref-result" data-result="${i}">${icon(tool || pages[page][0])}<span>${label}</span><small>${pages[page][1]}</small>${icon('expand')}</button>`;
@@ -1033,7 +1154,7 @@ export function attachChrome(api) {
 		if (e.key === 'Enter' && !e.isComposing)
 			bodyPrefs.querySelector('[data-result]')?.click();
 	};
-	function openResult({ page, color, tool, label, shortcut }) {
+	function openResult({ page, color, tool, label, shortcut, binding }) {
 		if (color)
 			role = color;
 		if (label === '左侧工具栏' || label === '顶部工具栏')
@@ -1046,10 +1167,20 @@ export function attachChrome(api) {
 			}
 			$(`tool-${tool}`)?.focus();
 		}
+		else if (binding) {
+			const button = bodyPrefs.querySelector(`[data-shortcut="${binding}"]`);
+			button.scrollIntoView({ block: 'center' });
+			button.focus();
+		}
 		else if (shortcut) {
 			const row = [...bodyPrefs.querySelectorAll('kbd')].find(k => k.textContent === shortcut)?.parentElement;
 			row?.classList.add('pref-match');
 			row?.scrollIntoView({ block: 'nearest' });
+		}
+		else if (page === 'snap' && ['不读取', '仅参考', '原位编辑'].includes(label)) {
+			const mode = [...bodyPrefs.querySelectorAll('[data-read-mode]')].find(s => s.selectedOptions[0].text === label);
+			const target = mode?.disabled ? mode.closest('.pref-layer').querySelector('input') : mode;
+			(target || bodyPrefs.querySelector('[data-read-mode]:enabled') || $('readLayersEnabled')).focus();
 		}
 		else {
 			const target = [...bodyPrefs.querySelectorAll('label, [data-role], [data-palette]')].find(el => el.textContent.trim().startsWith(label));
@@ -1058,6 +1189,22 @@ export function attachChrome(api) {
 	}
 	bodyPrefs.addEventListener('change', (e) => {
 		const { snap, view: setting, toggle } = e.target.dataset;
+		if (e.target.id === 'readLayersEnabled') {
+			prefs.readLayersEnabled = e.target.checked;
+			refreshLayerControls();
+		}
+		if (e.target.dataset.readLayer) {
+			const selected = [...bodyPrefs.querySelectorAll('[data-read-layer]:checked')].map(input => input.dataset.readLayer);
+			prefs.editLayers = prefs.readLayersEnabled ? prefs.editLayers.filter(key => selected.includes(key)) : [];
+			prefs.readLayersEnabled = selected.length > 0;
+			prefs.readLayers = selected.length ? selected : referenceLayers;
+			refreshLayerControls();
+		}
+		if (e.target.dataset.readMode) {
+			prefs.editLayers = [...bodyPrefs.querySelectorAll('[data-read-mode]:enabled')]
+				.filter(mode => mode.value === 'edit')
+				.map(mode => mode.dataset.readMode);
+		}
 		if (snap || setting) {
 			if (snap)
 				prefs.snap[snap] = e.target.checked;
@@ -1082,7 +1229,7 @@ export function attachChrome(api) {
 		if (!el)
 			return;
 		if (el.dataset.result != null)
-			return openResult(topics[Number(el.dataset.result)]);
+			return openResult(topics()[Number(el.dataset.result)]);
 		if (el.dataset.role) {
 			role = el.dataset.role;
 			appearance();
@@ -1140,13 +1287,21 @@ export function attachChrome(api) {
 		bodyPrefs.querySelector('.drop')?.classList.remove('drop');
 	});
 	$('settings').onclick = e => launchPrefs('colors', '', e.currentTarget);
+	$('externalStatus').onclick = e => launchPrefs('ai', '', e.currentTarget);
+	$('restoreBoard').onclick = e => launchPrefs('recovery', '', e.currentTarget);
 	$('quickEdit').onclick = e => launchPrefs('tools', 'quick', e.currentTarget);
 	$('sideEdit').onclick = e => launchPrefs('tools', 'side', e.currentTarget);
 	modal.querySelectorAll('[data-tab]').forEach((b) => {
 		b.onclick = () => showPage(b.dataset.tab);
 	});
 	$('resetPrefs').onclick = () => {
+		if (tab === 'ai') {
+			access = defaultAccess();
+			showPage('ai');
+			return;
+		}
 		if (tab === 'shortcuts') {
+			prefs.shortcuts = clone(defaultShortcuts);
 			prefs.gesturesEnabled = defaults.gesturesEnabled;
 			prefs.gestures = clone(defaultGestures);
 		}
@@ -1163,10 +1318,13 @@ export function attachChrome(api) {
 			prefs.snap = clone(defaults.snap);
 			prefs.guideWidth = defaults.guideWidth;
 			prefs.snapEnabled = defaults.snapEnabled;
+			prefs.readLayersEnabled = defaults.readLayersEnabled;
+			prefs.readLayers = defaults.readLayers;
+			prefs.editLayers = [];
 		}
 		if (tab === 'view') {
 			pendingUnit = defaults.unit;
-			for (const k of [...Object.keys(displayOptions), 'dimensionDecimals'])
+			for (const k of [...Object.keys(displayOptions), 'dimensionDecimals', 'dimensionMode'])
 				prefs[k] = defaults[k];
 		}
 		fullRender();
@@ -1184,8 +1342,8 @@ export function attachChrome(api) {
 	function toast(text, kind = 'info', ms = 4200) {
 		if (!text)
 			return;
-		// A failing preview can fire on every pointer event. One identical message per window
-		// is enough, and only a few may stack up at once.
+		// 每次指针事件都可能触发同一种预览错误。在同一时间段内，
+		// 相同提示只显示一次，并限制同时显示的提示数量。
 		const now = Date.now();
 		const last = toastSeen.get(text);
 		if (last && now - last < 6000)

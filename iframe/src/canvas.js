@@ -1,3 +1,4 @@
+import { dimensionInputValue, dimensionSymbol, dimensionUnit, dimText, labelWidth, visibleDimensions } from './dimension-layout.js';
 import {
 	add,
 	clamp,
@@ -6,7 +7,9 @@ import {
 	dist,
 	dot,
 	entityPoints,
+	EPS,
 	format,
+	mix,
 	mul,
 	nearestPiece,
 	nearLine,
@@ -19,8 +22,8 @@ import {
 	xy,
 } from './geometry.js';
 import { textPlacement } from './pcb-layers.js';
-import { fixedSketchDecimal } from './precision.js';
 import { canProject } from './sheets.js';
+import { pictureCorners } from './sketch-picture.js';
 import { markers, snapLabel } from './snaps.js';
 import { angleGeometry, ctr, ends, measure, rad, radians } from './solver.js';
 import { lettering, outlineText, resolvedText } from './text-layout.js';
@@ -104,8 +107,6 @@ function pathOf(parts, v) {
 	}
 	return path;
 }
-const dimensionSymbols = { radius: 'R', diameter: 'Ø', semiMajor: 'a = ', semiMinor: 'b = ', major: '2a = ', minor: '2b = ', conicRho: 'ρ = ' };
-const dimensionSymbol = type => dimensionSymbols[type] || '';
 const ellipseDimensions = ['semiMajor', 'semiMinor', 'major', 'minor'];
 function limitEllipseDimensionOffset(v, ends, normal, want) {
 	let min = -Infinity;
@@ -122,29 +123,6 @@ function limitEllipseDimensionOffset(v, ends, normal, want) {
 		}
 	}
 	return min <= max ? clamp(want, min, max) : want;
-}
-const dimensionUnit = (d, c) => radians(c.type) ? '°' : c.type === 'conicRho' ? '' : d.unit;
-function dimensionValue(d, c) {
-	return c.dangling ? (c.lastValue ?? c.value) : measure(d, c);
-}
-function inDimensionUnit(d, c, value) {
-	return radians(c.type) ? value * 180 / Math.PI : c.type === 'conicRho' ? value : value / units[d.unit];
-}
-function dimensionInputValue(d, c) {
-	return Number(inDimensionUnit(d, c, dimensionValue(d, c)).toPrecision(15)).toString();
-}
-function dimText(d, c, decimals = null, measured = dimensionValue(d, c)) {
-	const value = inDimensionUnit(d, c, measured);
-	const suffix = dimensionUnit(d, c);
-	let n;
-	if (decimals === null) {
-		n = !suffix || suffix === '°' ? String(Number(value.toFixed(suffix ? 3 : 6))) : format(measured, d.unit);
-	}
-	else {
-		n = fixedSketchDecimal(value, decimals);
-	}
-	const s = `${dimensionSymbol(c.type)}${n}${suffix && suffix !== '°' ? ' ' : ''}${suffix}`;
-	return c.reference ? `(${s})` : s;
 }
 const radialStyles = {
 	radius: [['', '引至圆心'], ['leader', '单引线']],
@@ -173,8 +151,9 @@ function radialDimension(part, anchor, v, h, type, style, arrow) {
 	const join = nearLine(world(h, v), tip, end);
 	return base + (dist(S(join), h) > 1.5 ? line(S(join), h) : '');
 }
-function dimensionSVG(d, c, v, selected, decimals) {
-	const { anchor, type, refs } = c;
+function dimensionSVG(d, c, v, selected, decimals, fit = false) {
+	const { type, refs } = c;
+	let { anchor } = c;
 	if (!anchor || c.dangling)
 		return '';
 	let h = screen(anchor, v);
@@ -187,7 +166,17 @@ function dimensionSVG(d, c, v, selected, decimals) {
 	const arrow = selected ? 'mark-selected' : 'mark';
 	const sym = `marker-start="url(#${arrow})" marker-end="url(#${arrow})"`;
 	const text = dimText(d, c, decimals);
-	const width = Math.max(24, text.length * 8.7 + 6);
+	const width = labelWidth(text);
+	// 缩放视图或调整侧栏后，已保存的标注位置可能落在视口外。
+	// 仅将当前关注的标注移回可视区域，保留模型中的标注位置。
+	if (fit && c.autoDefined && ends(d, b || a).some((point) => {
+		const p = S(point);
+		return p.x >= 0 && p.x <= v.w && p.y >= 0 && p.y <= v.h;
+	})) {
+		h = xy(clamp(h.x, width / 2 + 3, Math.max(width / 2 + 3, v.w - width / 2 - 3)), clamp(h.y, 18, Math.max(18, v.h - 4)));
+		if (type === 'hdist' || type === 'vdist')
+			anchor = world(h, v);
+	}
 	let body = '';
 	if (radialStyles[type]) {
 		if (h.x > -width / 2 && h.x < v.w + width / 2 && h.y > -4 && h.y < v.h + 15)
@@ -220,17 +209,28 @@ function dimensionSVG(d, c, v, selected, decimals) {
 			= ed.map(p => nearestPiece(p, anchor)).sort((p, q) => dist(p, anchor) - dist(q, anchor))[0] || u;
 		body = line(S(tip), h, `marker-start="url(#${arrow})"`);
 	}
+	else if (type === 'orientation' && c.groupDriver && Math.abs(measure(d, c)) < EPS) {
+		// 扫角为零时没有圆弧。将引线指向构造半径，
+		// 避开两个箭头会重叠的原点。
+		body = line(S(mix(u, w, 0.45)), h, `marker-start="url(#${arrow})"`);
+	}
 	else if (radians(type)) {
 		const { vertex = u, start: ang1, sweep: sw } = angleGeometry(d, refs, c.rays);
-		const r = Math.max(6 / v.s, dist(vertex, anchor));
+		const radius = Math.max(6 / v.s, dist(vertex, anchor));
+		// 自动生成的方向标注可能离顶点较远。
+		// 角度圆弧保持在顶点附近，避免随标注距离增大。
+		const r = c.autoDefined && type === 'orientation' ? Math.min(radius, 36 / v.s) : radius;
 		const p = add(vertex, polar(ang1, r));
 		const q = add(vertex, polar(ang1 + sw, r));
+		const bisector = S(add(vertex, polar(ang1 + sw / 2, r)));
 		if (c.rays)
-			h = S(add(vertex, polar(ang1 + sw / 2, r)));
+			h = bisector;
 		body
 			= `${line(S(vertex), S(p))
 			+ line(S(vertex), S(q))
 			}<path d="${pathOf([{ k: 'A', a: p, b: q, c: vertex, sw }], v)}" ${sym}/>`;
+		if (c.autoDefined && dist(bisector, h) > 1.5)
+			body += line(bisector, h);
 	}
 	else {
 		let a0 = u;
@@ -263,18 +263,48 @@ function dimensionSVG(d, c, v, selected, decimals) {
 			q = add(b0, off);
 		}
 		body = line(S(a0), S(p)) + line(S(b0), S(q)) + line(S(p), S(q), sym);
+		if (c.autoDefined) {
+			const onLine = nearLine(h, S(p), S(q));
+			if (dist(onLine, h) > 1.5)
+				body += line(onLine, h);
+		}
 	}
 	return `<g data-dim="${c.id || ''}" fill="none" stroke="${color}" stroke-width="1">${body}<rect class="dimension-label" data-dim="${c.id || ''}" x="${h.x - width / 2}" y="${h.y - 17}" width="${width}" height="19" stroke="none" fill="var(--paper)"/>${label(xy(h.x, h.y - 3), text, color, 14)}</g>`;
 }
-function referenceSVG(key, { sheet, group }, v, selected, selectable, centers) {
+// 依次为浅色和深色画布上的颜色，以及以屏幕像素为单位的虚线样式。
+// 顶层和底层使用不同线型，便于区分重合的标记。
+const pcbStyles = {
+	silkTop: ['#85551c', '#f5c879', 'none'],
+	silkBottom: ['#215f98', '#80beff', '6 3'],
+	maskTop: ['#176c45', '#7adcab', '3 2'],
+	maskBottom: ['#7547a1', '#c8a0fa', '2 3'],
+	cutout: ['#006e7b', '#65d9e6', '9 3'],
+	keepout: ['#a03959', '#ff94ac', '6 2 1 2'],
+};
+export function pcbReferenceColor(layer, prefs) {
+	if (!Object.hasOwn(pcbStyles, layer))
+		return null;
+	const paper = prefs.colors?.[prefs.theme]?.paper;
+	const dark = paper
+		? [0.299, 0.587, 0.114].reduce((sum, weight, i) => sum + weight * Number.parseInt(paper.slice(1 + 2 * i, 3 + 2 * i), 16), 0) < 128
+		: prefs.theme === 'dark';
+	return pcbStyles[layer][dark ? 1 : 0];
+}
+
+function referenceSVG(key, { sheet, group }, v, selected, selectable, centers, pcbColor) {
 	const { e, map, pieces } = group;
-	const attrs = selectable && canProject(group) ? `data-reference="${key}"` : 'pointer-events="none"';
-	if (e.kind === 'text')
+	const attrs = selectable && (canProject(group) || (pcbColor && e.kind === 'text')) ? `data-reference="${escapeSvg(key)}"` : 'pointer-events="none"';
+	const pcb = pcbColor ? `data-pcb-reference="${escapeSvg(e.id)}" data-pcb-layer="${e.layer}" style="--guide:${pcbColor}"` : '';
+	if (e.kind === 'text') {
+		if (pcbColor)
+			return sketchText(sheet, group, v, selected ? 'var(--sel)' : pcbColor, `${pcb} ${attrs} opacity="${selected ? 1 : 0.78}"`);
 		return sketchText(sheet, group, v, 'var(--guide)', 'class="sheet-reference" pointer-events="none"');
+	}
 	const path = pathOf(pieces, v);
 	const classes = `sheet-reference${selected ? ' picked' : ''}`;
-	const hit = path ? `<path d="${path}" fill="none" stroke="transparent" stroke-width="12"/>` : '';
-	let body = path ? `<path d="${path}" fill="none" class="reference-edge"/>` : '';
+	const hit = path && selectable ? `<path d="${path}" fill="none" stroke="transparent" stroke-width="12"/>` : '';
+	const edge = pcbColor && !selected ? `stroke-width="1.25" stroke-dasharray="${pcbStyles[e.layer][2]}"` : 'class="reference-edge"';
+	let body = path ? `<path d="${path}" fill="none" ${edge}/>` : '';
 	if (e.kind === 'point' || (centers && ['circle', 'arc', 'ellipse', 'ellipseArc', 'arcslot'].includes(e.kind))) {
 		const p = sheet.points[e.p[0]];
 		const c = screen(map ? map(p) : p, v);
@@ -282,8 +312,54 @@ function referenceSVG(key, { sheet, group }, v, selected, selectable, centers) {
 			? `<circle cx="${c.x}" cy="${c.y}" r="4" fill="var(--paper)" class="reference-edge"/>`
 			: `<path d="M${c.x - 5} ${c.y}h10m-5-5v10" fill="none" stroke-width="1" pointer-events="none"/>`;
 	}
-	return `<g class="${classes}" ${attrs}>${hit}${body}</g>`;
+	return `<g class="${classes}" ${attrs} ${pcb}>${hit}${body}</g>`;
 }
+function pictureHandles(v, { pic, calibration }) {
+	const corners = pictureCorners(pic).map(p => screen(p, v));
+	const path = `M${corners.map(p => `${p.x} ${p.y}`).join('L')}Z`;
+	const edge = `<path d="${path}" stroke="var(--sel)" stroke-width="1.5" fill="transparent"`;
+	if (calibration) {
+		const [a, b] = calibration.map(p => screen(p, v));
+		let markers = a && b ? line(a, b, 'stroke="var(--sel)" stroke-width="1.5" stroke-dasharray="5 3"') : '';
+		for (const [i, p] of [a, b].entries()) {
+			if (!p)
+				continue;
+			markers += `<circle cx="${p.x}" cy="${p.y}" r="4" fill="var(--sel)" stroke="var(--shell)" stroke-width="1.5"/>
+				<circle cx="${p.x + 12}" cy="${p.y - 13}" r="9" fill="var(--shell)" stroke="var(--sel)"/>${label(xy(p.x + 12, p.y - 9), i + 1, 'var(--ink)')}`;
+		}
+		return `<g pointer-events="none">${edge} stroke-dasharray="5 3"/>${markers}</g>`;
+	}
+	const handles = corners.map((p, i) => {
+		const q = corners[(i + 2) % 4];
+		const cursor = (q.x - p.x) * (q.y - p.y) > 0 ? 'nwse-resize' : 'nesw-resize';
+		return `<g data-picture-handle="${i}" transform="translate(${p.x} ${p.y})" cursor="${cursor}">
+			<rect x="-7" y="-7" width="14" height="14" fill="transparent"/>
+			<rect x="-4" y="-4" width="8" height="8" fill="var(--shell)" stroke="var(--sel)" stroke-width="1.5"/>
+		</g>`;
+	});
+	return `${edge} data-picture-handle="move" cursor="move"/>${handles.join('')}`;
+}
+
+function transformGuide(v, { center, op, angle, factor, picking }) {
+	const p = screen(center, v);
+	const rotating = op === 'rotate';
+	const r = rotating ? 64 : clamp(factor * 56, 26, 158);
+	const theta = rotating ? -angle * Math.PI / 180 : (p.y < v.h / 2 ? 1 : -1) * (p.x < v.w / 2 ? 1 : 3) * Math.PI / 4;
+	const h = add(p, polar(theta, r));
+	const path = rotating && angle % 360
+		? `<path d="M${p.x + r} ${p.y} A${r} ${r} 0 ${Math.abs(angle % 360) > 180 ? 1 : 0} ${angle > 0 ? 0 : 1} ${h.x} ${h.y}"/>`
+		: '';
+	const knob = rotating ? '<circle r="5"/>' : '<rect x="-5" y="-5" width="10" height="10" rx="1"/>';
+	return `<g stroke="var(--sel)" fill="none" stroke-width="1.4" pointer-events="none">
+		${path}${line(p, h, 'stroke-dasharray="4 3"')}
+		<circle cx="${p.x}" cy="${p.y}" r="5" fill="var(--paper)"/>
+		<path d="M${p.x - 8} ${p.y}h16 M${p.x} ${p.y - 8}v16"/>
+		<g data-transform-handle="${op}" transform="translate(${h.x} ${h.y})" pointer-events="${picking ? 'none' : 'all'}" cursor="grab" fill="var(--sel)" stroke="var(--paper)">
+			<title>${rotating ? '拖动旋转，Shift 按 15° 步进' : '拖动缩放，Shift 按 0.1 步进'}</title>
+			<circle r="10" fill="transparent" stroke="none"/>${knob}
+		</g></g>`;
+}
+
 function drawScene(canvas, v, d, prefs, ctx) {
 	const { w, h, s, ox, oy } = v;
 	const chosen = ctx.selection;
@@ -326,8 +402,26 @@ function drawScene(canvas, v, d, prefs, ctx) {
 		svg += `<path data-contour="${owner.join(' ')}" d="${path}" fill="var(--sel)" fill-opacity="${owner.every(id => chosen.includes(id)) ? 0.27 : parents.length % 2 ? 0.055 : 0.11}" fill-rule="evenodd"/>`;
 	}
 	let overlay = '';
-	for (const [key, ref] of ctx.sheetReferences || [])
-		overlay += referenceSVG(key, ref, v, ctx.referenceSelection.includes(key), ctx.selectReferences, prefs.centers);
+	let pcbOverlay = '';
+	for (const [key, ref] of ctx.sheetReferences || []) {
+		const selected = ctx.referenceSelection?.includes(key);
+		if (ref.pcb || ref.sheet === ctx.pcbReference) {
+			const color = pcbReferenceColor(ref.group.e.layer, prefs);
+			if (color)
+				pcbOverlay += referenceSVG(key, ref, v, selected, ctx.selectReferences, prefs.centers, color);
+		}
+		else {
+			overlay += referenceSVG(key, ref, v, selected, ctx.selectReferences, prefs.centers);
+		}
+	}
+	if (ctx.pcbReference && !pcbOverlay) {
+		for (const group of outlines(ctx.pcbReference, true)) {
+			const color = pcbReferenceColor(group.e.layer, prefs);
+			if (color)
+				pcbOverlay += referenceSVG('', { sheet: ctx.pcbReference, group }, v, false, false, prefs.centers, color);
+		}
+	}
+	overlay = pcbOverlay + overlay;
 	if (!ctx.selectReferences)
 		svg += overlay;
 	const groups = outlines(d, true, Math.max(0.002, 0.2 / s));
@@ -388,7 +482,7 @@ function drawScene(canvas, v, d, prefs, ctx) {
 			if (group.map)
 				loc = group.map(loc);
 			const c = screen(loc, v);
-			svg += `<path d="M${c.x - 6} ${c.y}h12M${c.x} ${c.y - 6}v12" fill="none" stroke="var(--guide)" stroke-width=".8" pointer-events="none"/>`;
+			svg += `<path data-center-for="${id}" d="M${c.x - 6} ${c.y}h12M${c.x} ${c.y - 6}v12" fill="none" stroke="var(--guide)" stroke-width=".8" pointer-events="none"/>`;
 		}
 		if ((e.kind === 'ellipse' || e.kind === 'ellipseArc') && !group.key && (high || measured)) {
 			const center = d.points[e.p[0]];
@@ -464,10 +558,10 @@ function drawScene(canvas, v, d, prefs, ctx) {
 		}
 	}
 	if (prefs.dimensions) {
-		for (const c of d.constraints) {
-			if (c.dimension && !c.internal)
-				svg += dimensionSVG(d, c, v, chosen.includes(c.id), prefs.dimensionDecimals);
-		}
+		const visible = visibleDimensions(d, prefs.dimensionMode, chosen);
+		const focus = visible.length <= 8 && prefs.dimensionMode !== 'all';
+		for (const c of visible)
+			svg += dimensionSVG(d, c, v, chosen.includes(c.id), prefs.dimensionDecimals, focus || chosen.includes(c.id));
 	}
 	if (ctx.tempDim)
 		svg += `<g pointer-events="none">${dimensionSVG(d, ctx.tempDim, v, true, prefs.dimensionDecimals)}</g>`;
@@ -498,11 +592,41 @@ function drawScene(canvas, v, d, prefs, ctx) {
 			svg += `<g data-snap-guide="${axis}" pointer-events="none">${guide}${cross}<path d="${markers[anchor.snapType][1]}" transform="translate(${source.x} ${source.y})" stroke="var(--sel)" fill="none"/></g>`;
 		}
 	}
+	if (ctx.clipboard) {
+		const { doc, delta, target } = ctx.clipboard;
+		const moved = { ...v, ox: ox + delta.x * s, oy: oy - delta.y * s };
+		svg += '<g data-clipboard-preview pointer-events="none" opacity=".83">';
+		if (doc) {
+			for (const group of outlines(doc, true, Math.max(0.002, 0.2 / s))) {
+				if (group.e.kind === 'text') {
+					svg += sketchText(doc, group, moved, 'var(--sel)', '');
+				}
+				else if (group.e.kind === 'point') {
+					const point = doc.points[group.e.p[0]];
+					const p = screen(group.map ? group.map(point) : point, moved);
+					svg += `<circle cx="${p.x}" cy="${p.y}" r="3.3" fill="var(--sel)"/>`;
+				}
+				else {
+					svg += `<path d="${pathOf(group.pieces, moved)}" fill="none" stroke="var(--sel)" stroke-width="1.7" stroke-dasharray="6 3"/>`;
+				}
+			}
+		}
+		if (!ctx.snap) {
+			const p = screen(target, v);
+			svg += `<path d="M${p.x - 7} ${p.y}h14 M${p.x} ${p.y - 7}v14" stroke="var(--sel)" stroke-width="1.5"/>`;
+		}
+		svg += '</g>';
+	}
 	if (ctx.preview?.length)
 		svg += `<path d="${pathOf(ctx.preview, v)}" stroke="var(--sel)" stroke-width="1.5" stroke-dasharray="6 3" fill="none" pointer-events="none"/>`;
 	if (ctx.previewText) {
 		const { doc, entity } = ctx.previewText;
 		svg += sketchText(doc, { e: entity }, v, 'var(--sel)', 'data-text-preview opacity=".65" pointer-events="none"');
+	}
+	if (ctx.transform) {
+		for (const group of ctx.transform.texts)
+			svg += sketchText(ctx.transform.doc, group, v, 'var(--sel)', 'data-text-preview opacity=".7" pointer-events="none"');
+		svg += transformGuide(v, ctx.transform);
 	}
 	for (const q of [...ctx.picks, ...(ctx.previewPoints || [])]) {
 		const m = screen(q, v);
@@ -522,6 +646,8 @@ function drawScene(canvas, v, d, prefs, ctx) {
 		const [a, b] = ctx.box;
 		svg += `<rect x="${Math.min(a.x, b.x)}" y="${Math.min(a.y, b.y)}" width="${Math.abs(a.x - b.x)}" height="${Math.abs(a.y - b.y)}" fill="var(--sel)" fill-opacity=".08" stroke="var(--sel)" ${b.x < a.x ? 'stroke-dasharray="4 3"' : ''}/>`;
 	}
+	if (ctx.picture?.pic.visible)
+		svg += pictureHandles(v, ctx.picture);
 	svg += axes(23, h - 23, 22, true);
 	if (w > 300) {
 		const l = 5 * g;
@@ -534,4 +660,26 @@ function drawScene(canvas, v, d, prefs, ctx) {
 	canvas.innerHTML = svg;
 }
 
-export { dimensionInputValue, dimensionSymbol, dimensionUnit, dimText, drawScene, radialStyles, screen, world };
+// 仅对已渲染的 SVG 播放动画。任何重绘（包括撤销）都会立即结束动画。
+export function revealAdditions(canvas, added) {
+	if (!added.length || !canvas.animate || window.matchMedia('(prefers-reduced-motion: reduce)').matches)
+		return;
+	const order = new Map(added.map((id, index) => [id, index]));
+	const step = Math.min(125, 1600 / added.length);
+	for (const node of canvas.querySelectorAll('[data-hit], [data-center-for]')) {
+		const index = order.get(node.dataset.hit || node.dataset.centerFor);
+		if (index === undefined)
+			continue;
+		const timing = { delay: step * index, duration: Math.max(60, step), fill: 'backwards' };
+		const path = node.querySelector('path[stroke-width]:last-child:not([stroke-dasharray])');
+		if (path) {
+			path.setAttribute('pathLength', '1');
+			path.animate({ strokeDasharray: ['0 1', '1 1'] }, timing);
+		}
+		else {
+			node.animate({ opacity: [0, 1] }, timing);
+		}
+	}
+}
+
+export { dimensionInputValue, dimensionSymbol, dimensionUnit, dimText, drawScene, pathOf, radialStyles, screen, world };

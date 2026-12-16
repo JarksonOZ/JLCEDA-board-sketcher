@@ -1,7 +1,7 @@
 import { chains, curvePieces, dist, intersections, nearestPiece } from './geometry.js';
 import { inspectRings, loopInfo, physicalBox } from './topology.js';
 
-// Match the endpoint tolerance used by chains() for PCB contours.
+// 端点容差与处理 PCB 轮廓的 chains() 保持一致。
 const tolerance = 0.00003;
 
 function touches(a, b) {
@@ -26,8 +26,8 @@ function selectedLoop(d, selected) {
 	if (!groups.has(seed.id))
 		throw new Error('请选择闭合轮廓上的非构造边');
 
-	// Isolate this component before checking closure. Unrelated open chains and
-	// branches elsewhere in the sketch must not invalidate the selected loop.
+	// 先分离当前连通部分，再检查是否闭合，
+	// 避免草图其他位置的开口和分支影响选中的闭环。
 	const members = new Set([seed.id]);
 	for (const id of members) {
 		const { ends } = groups.get(id);
@@ -43,7 +43,7 @@ function selectedLoop(d, selected) {
 		throw new Error('请选择单个闭合轮廓');
 	inspectRings(rings);
 	const { box } = loopInfo(rings[0]);
-	// Mid-edge junctions and branches on circles do not share chain endpoints.
+	// 边中间的连接点和圆上的分支不会共用轮廓链端点。
 	for (const [id, group] of groups) {
 		if (members.has(id))
 			continue;
