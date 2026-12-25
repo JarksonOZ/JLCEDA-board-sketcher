@@ -21,6 +21,7 @@ import {
 	units,
 	xy,
 } from './geometry.js';
+import { brightness, layerColor, layerRim } from './layer-colors.js';
 import { textPlacement } from './pcb-layers.js';
 import { canProject } from './sheets.js';
 import { pictureCorners } from './sketch-picture.js';
@@ -271,40 +272,57 @@ function dimensionSVG(d, c, v, selected, decimals, fit = false) {
 	}
 	return `<g data-dim="${c.id || ''}" fill="none" stroke="${color}" stroke-width="1">${body}<rect class="dimension-label" data-dim="${c.id || ''}" x="${h.x - width / 2}" y="${h.y - 17}" width="${width}" height="19" stroke="none" fill="var(--paper)"/>${label(xy(h.x, h.y - 3), text, color, 14)}</g>`;
 }
-// 依次为浅色和深色画布上的颜色，以及以屏幕像素为单位的虚线样式。
-// 顶层和底层使用不同线型，便于区分重合的标记。
-const pcbStyles = {
-	silkTop: ['#85551c', '#f5c879', 'none'],
-	silkBottom: ['#215f98', '#80beff', '6 3'],
-	maskTop: ['#176c45', '#7adcab', '3 2'],
-	maskBottom: ['#7547a1', '#c8a0fa', '2 3'],
-	cutout: ['#006e7b', '#65d9e6', '9 3'],
-	keepout: ['#a03959', '#ff94ac', '6 2 1 2'],
+// 参考层保留不同的线型，顶底层重合时也能分辨。
+const pcbDashes = {
+	silkTop: 'none',
+	silkBottom: '6 3',
+	maskTop: '3 2',
+	maskBottom: '2 3',
+	cutout: '9 3',
+	keepoutTop: '8 3',
+	keepoutBottom: '4 3',
+	keepout: '6 2 1 2',
 };
-export function pcbReferenceColor(layer, prefs) {
-	if (!Object.hasOwn(pcbStyles, layer))
-		return null;
-	const paper = prefs.colors?.[prefs.theme]?.paper;
-	const dark = paper
-		? [0.299, 0.587, 0.114].reduce((sum, weight, i) => sum + weight * Number.parseInt(paper.slice(1 + 2 * i, 3 + 2 * i), 16), 0) < 128
-		: prefs.theme === 'dark';
-	return pcbStyles[layer][dark ? 1 : 0];
+
+// 浅色纸面上的白色丝印等情况只加衬边，保留用户选定的原色。
+function scenePalette(prefs) {
+	const paper = brightness(prefs.colors?.[prefs.theme]?.paper || (prefs.theme === 'dark' ? '#30353b' : '#f0f1f2'));
+	const cache = new Map();
+	return (layer = 'board') => {
+		if (!cache.has(layer)) {
+			const color = layerColor(layer, prefs);
+			cache.set(layer, { color, rim: layerRim(color, paper) });
+		}
+		return cache.get(layer);
+	};
 }
 
-function referenceSVG(key, { sheet, group }, v, selected, selectable, centers, pcbColor) {
+function textRim(rim, under = false) {
+	const contrast = rim ? `drop-shadow(0 0 1px ${rim}) drop-shadow(0 0 .5px ${rim})` : '';
+	const state = under ? 'drop-shadow(0 0 1.5px var(--under))' : '';
+	return contrast || state ? ` filter="${[contrast, state].filter(Boolean).join(' ')}"` : '';
+}
+function pathRim(path, rim, dash = 'none') {
+	return path && rim ? `<path d="${path}" fill="none" stroke="${rim}" stroke-opacity=".75" stroke-width="3.5" stroke-dasharray="${dash}" pointer-events="none"/>` : '';
+}
+
+function referenceSVG(key, { sheet, group }, v, selected, selectable, centers, paint) {
 	const { e, map, pieces } = group;
+	const pcbColor = paint?.color;
+	const rim = !selected && paint?.rim;
 	const attrs = selectable && (canProject(group) || (pcbColor && e.kind === 'text')) ? `data-reference="${escapeSvg(key)}"` : 'pointer-events="none"';
 	const pcb = pcbColor ? `data-pcb-reference="${escapeSvg(e.id)}" data-pcb-layer="${e.layer}" style="--guide:${pcbColor}"` : '';
 	if (e.kind === 'text') {
 		if (pcbColor)
-			return sketchText(sheet, group, v, selected ? 'var(--sel)' : pcbColor, `${pcb} ${attrs} opacity="${selected ? 1 : 0.78}"`);
+			return sketchText(sheet, group, v, selected ? 'var(--sel)' : pcbColor, `${pcb} ${attrs}${textRim(rim)} opacity="${selected ? 1 : 0.78}"`);
 		return sketchText(sheet, group, v, 'var(--guide)', 'class="sheet-reference" pointer-events="none"');
 	}
 	const path = pathOf(pieces, v);
 	const classes = `sheet-reference${selected ? ' picked' : ''}`;
 	const hit = path && selectable ? `<path d="${path}" fill="none" stroke="transparent" stroke-width="12"/>` : '';
-	const edge = pcbColor && !selected ? `stroke-width="1.25" stroke-dasharray="${pcbStyles[e.layer][2]}"` : 'class="reference-edge"';
-	let body = path ? `<path d="${path}" fill="none" ${edge}/>` : '';
+	const dash = pcbDashes[e.layer] || 'none';
+	const edge = pcbColor && !selected ? `stroke-width="1.25" stroke-dasharray="${dash}"` : 'class="reference-edge"';
+	let body = path ? `${pathRim(path, rim, dash)}<path d="${path}" fill="none" ${edge}/>` : '';
 	if (e.kind === 'point' || (centers && ['circle', 'arc', 'ellipse', 'ellipseArc', 'arcslot'].includes(e.kind))) {
 		const p = sheet.points[e.p[0]];
 		const c = screen(map ? map(p) : p, v);
@@ -403,12 +421,13 @@ function drawScene(canvas, v, d, prefs, ctx) {
 	}
 	let overlay = '';
 	let pcbOverlay = '';
+	const paintFor = scenePalette(prefs);
 	for (const [key, ref] of ctx.sheetReferences || []) {
 		const selected = ctx.referenceSelection?.includes(key);
 		if (ref.pcb || ref.sheet === ctx.pcbReference) {
-			const color = pcbReferenceColor(ref.group.e.layer, prefs);
-			if (color)
-				pcbOverlay += referenceSVG(key, ref, v, selected, ctx.selectReferences, prefs.centers, color);
+			const paint = paintFor(ref.group.e.layer);
+			if (paint.color)
+				pcbOverlay += referenceSVG(key, ref, v, selected, ctx.selectReferences, prefs.centers, paint);
 		}
 		else {
 			overlay += referenceSVG(key, ref, v, selected, ctx.selectReferences, prefs.centers);
@@ -416,9 +435,9 @@ function drawScene(canvas, v, d, prefs, ctx) {
 	}
 	if (ctx.pcbReference && !pcbOverlay) {
 		for (const group of outlines(ctx.pcbReference, true)) {
-			const color = pcbReferenceColor(group.e.layer, prefs);
-			if (color)
-				pcbOverlay += referenceSVG('', { sheet: ctx.pcbReference, group }, v, false, false, prefs.centers, color);
+			const paint = paintFor(group.e.layer);
+			if (paint.color)
+				pcbOverlay += referenceSVG('', { sheet: ctx.pcbReference, group }, v, false, false, prefs.centers, paint);
 		}
 	}
 	overlay = pcbOverlay + overlay;
@@ -432,29 +451,34 @@ function drawScene(canvas, v, d, prefs, ctx) {
 	}
 	for (const group of groups) {
 		const { id, e, pieces } = group;
-		const hover = ctx.dimensionHover === id;
+		const hover = ctx.dimensionHover === id || ctx.dimensionHoverOwner === id;
 		const measured = ctx.dimensionSources?.has(id);
 		const high = hover || (chosen.includes(id) && !measured);
+		const paint = paintFor(e.layer);
 		const base = ctx.overDefined.has(id) || e.p.some(p => ctx.overDefined.has(p))
 			? 'var(--over)'
-			: !prefs.showDefinitionColors || ctx.fullyDefined.has(id) || (group.key && ctx.fullyDefined.has(e.id))
-					? 'var(--edge)'
-					: 'var(--under)';
+			: paint.color || 'var(--edge)';
 		const col = ctx.conflicts?.includes(id) || e.p.some(p => ctx.conflicts?.includes(p))
 			? 'var(--error)'
 			: measured ? 'var(--dim-source)' : high ? 'var(--sel)' : e.construction ? 'var(--guide)' : base;
 		const path = pathOf(pieces, v);
+		const rim = col === paint.color && paint.rim;
+		// 欠定义只加外沿，保留实际图层色和低对比度图层的衬边。
+		const under = prefs.showDefinitionColors && col === paint.color
+			&& !ctx.fullyDefined.has(id) && !(group.key && ctx.fullyDefined.has(e.id));
 		if (e.kind === 'text')
-			svg += sketchText(d, group, v, col, `data-hit="${id}"`);
+			svg += sketchText(d, group, v, col, `data-hit="${id}"${textRim(rim, under)}`);
 		if (e.kind === 'point') {
 			let q = d.points[e.p[0]];
 			if (group.map)
 				q = group.map(q);
 			const p = screen(q, v);
-			svg += `<circle data-hit="${id}" cx="${p.x}" cy="${p.y}" r="3.3" fill="var(--paper)" stroke="${col}"/>`;
+			svg += `<circle data-hit="${id}" cx="${p.x}" cy="${p.y}" r="3.3" fill="var(--paper)" stroke="${col}"${textRim(rim, under)}/>`;
 		}
+		if (under && path)
+			svg += `<path d="${path}" fill="none" stroke="var(--under)" stroke-width="5" stroke-opacity=".35" pointer-events="none"/>`;
 		if (path)
-			svg += `<g data-hit="${id}"${group.key ? ` data-instance="${group.key}"` : ''}${hover || measured ? ` data-dimension-target="${hover ? 'hover' : 'picked'}"` : ''}><path d="${path}" fill="none" stroke="transparent" stroke-width="12"/><path d="${path}" stroke-width="${high ? 2.4 : 1.9}" fill="none" stroke="${col}" ${measured ? 'stroke-dasharray="5 3"' : e.construction ? 'stroke-dasharray="8 3 2 3"' : ''}/></g>`;
+			svg += `<g data-hit="${id}"${group.key ? ` data-instance="${group.key}"` : ''}${hover || measured ? ` data-dimension-target="${hover ? 'hover' : 'picked'}"` : ''}><path d="${path}" fill="none" stroke="transparent" stroke-width="12"/>${pathRim(path, rim)}<path d="${path}" stroke-width="${high ? 2.4 : 1.9}" fill="none" stroke="${col}" ${measured ? 'stroke-dasharray="5 3"' : e.construction ? 'stroke-dasharray="8 3 2 3"' : ''}/></g>`;
 		if (id === ctx.mirrorAxis && e.kind === 'line') {
 			const [a, b] = e.p.map(pid => screen(d.points[pid], v));
 			svg += line(a, b, 'data-mirror-axis stroke="var(--sel)" stroke-dasharray="5 3" pointer-events="none"');
@@ -525,7 +549,10 @@ function drawScene(canvas, v, d, prefs, ctx) {
 		svg += overlay;
 	if (ctx.issueAt) {
 		const q = screen(ctx.issueAt, v);
-		svg += `<circle cx="${q.x}" cy="${q.y}" r="6" fill="none" stroke="var(--error)" stroke-width="2" pointer-events="none"/>`;
+		svg += `<g data-contour-issue="" transform="translate(${q.x} ${q.y})" fill="none" stroke="var(--error)" stroke-width="2" pointer-events="none">
+			<circle r="11" stroke="white" stroke-width="4"/><circle r="11"/>
+			<path d="M-17 0h9M8 0h9M0 -17v9M0 8v9"/><circle r="2" fill="var(--error)" stroke="white" stroke-width="1"/>
+		</g>`;
 	}
 	svg += axes(ox, oy, 29, false);
 	const visible = new Set([
@@ -620,8 +647,9 @@ function drawScene(canvas, v, d, prefs, ctx) {
 	if (ctx.preview?.length)
 		svg += `<path d="${pathOf(ctx.preview, v)}" stroke="var(--sel)" stroke-width="1.5" stroke-dasharray="6 3" fill="none" pointer-events="none"/>`;
 	if (ctx.previewText) {
-		const { doc, entity } = ctx.previewText;
-		svg += sketchText(doc, { e: entity }, v, 'var(--sel)', 'data-text-preview opacity=".65" pointer-events="none"');
+		const { doc, ids } = ctx.previewText;
+		for (const id of ids)
+			svg += sketchText(doc, { e: doc.entities[id] }, v, 'var(--sel)', 'data-text-preview opacity=".65" pointer-events="none"');
 	}
 	if (ctx.transform) {
 		for (const group of ctx.transform.texts)
@@ -635,7 +663,7 @@ function drawScene(canvas, v, d, prefs, ctx) {
 	if (ctx.snap) {
 		const p = screen(ctx.snap, v);
 		const snap = ctx.snap;
-		const caption = snapLabel(snap) + (snap.candidateCount > 1 ? `  ${snap.candidateIndex + 1}/${snap.candidateCount}  Tab` : '');
+		const caption = escapeSvg(snapLabel(snap)) + (snap.candidateCount > 1 ? `  ${snap.candidateIndex + 1}/${snap.candidateCount}  Tab` : '');
 		const width = 12 + Array.from(caption).reduce((n, ch) => n + (ch.charCodeAt(0) > 255 ? 12 : 7), 0);
 		const left = Math.max(2, p.x + width + 13 < w ? p.x + 11 : p.x - width - 11);
 		const top = Math.min(h - 22, p.y > 31 ? p.y - 27 : p.y + 10);

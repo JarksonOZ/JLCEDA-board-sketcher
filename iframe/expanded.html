@@ -18,7 +18,7 @@
     <div class="ctx" role="group" aria-label="当前草图和绘制层">
       <div class="sheet-picker"><button class="ghost-icon" id="sheetVisibility" type="button" title="显示或隐藏当前草图" aria-label="显示或隐藏当前草图" data-icon="eye"></button><button class="sheet-open-btn" id="sheetPicker" type="button" popovertarget="sheetMenu" aria-haspopup="true" title="切换草图"><span id="sheetPickerName">草图 1</span><span class="caret" aria-hidden="true"></span></button></div><button class="ghost-icon" id="newSheet" type="button" title="新建草图" aria-label="新建草图" data-icon="add"></button><button class="ghost-icon" id="deleteSheet" type="button" title="删除当前草图" aria-label="删除当前草图" data-icon="remove"></button><button class="ghost-icon" id="renameSheet" type="button" title="重命名草图" aria-label="重命名草图" data-icon="rename"></button>
       <span class="sep"></span>
-      <label class="tag" for="drawLayer">绘制层</label><select id="drawLayer" aria-label="绘制层"></select>
+      <label class="tag" for="drawLayer">绘制层</label><i id="drawLayerSwatch" class="layer-swatch" aria-hidden="true"></i><select id="drawLayer" aria-label="绘制层"></select>
     </div>
     <span class="spring"></span>
     <button class="ghost-icon" id="undo" disabled title="撤销 (Ctrl+Z)" aria-label="撤销" data-icon="undo"></button><button class="ghost-icon" id="redo" disabled title="重做 (Ctrl+Y)" aria-label="重做" data-icon="redo"></button>

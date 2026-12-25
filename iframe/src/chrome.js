@@ -1,10 +1,10 @@
 import { accessPanel, defaultAccess } from './automation-ui.js';
-import { pcbReferenceColor } from './canvas.js';
 import { variants } from './commands.js';
 import { feedbackPanel } from './feedback.js';
 import { format, units } from './geometry.js';
 import { defaultGestures, gestureDirections } from './gestures.js';
-import { layers } from './pcb-layers.js';
+import { brightness, layerColor, layerRim, layerRole, pcbLayerColors } from './layer-colors.js';
+import { layers, readLayerName } from './pcb-layers.js';
 import { fixedSketchDecimal } from './precision.js';
 import { showRecovery } from './recovery-panel.js';
 import { defaultShortcuts, editActions, isMac, loadShortcuts, shortcutEditor, shortcutLabel, viewActions } from './shortcuts.js';
@@ -12,6 +12,12 @@ import { defaultGuideWidth, guideWidths, markers } from './snaps.js';
 
 const minLibraryWidth = 48;
 const referenceLayers = ['silkTop', 'silkBottom', 'maskTop', 'maskBottom', 'cutout', 'keepout'];
+function readLayerSwatch(key) {
+	const swatch = k => `<i style="background:var(--${k})" title="${layers[k]}"></i>`;
+	return key === 'keepout'
+		? `<span class="pref-keepouts" title="顶层 / 底层 / 多层">${['keepoutTop', 'keepoutBottom', 'keepout'].map(swatch).join('')}</span>`
+		: swatch(key);
+}
 const dimensionPlaces = Array.from({ length: 9 }, (_, index) => index);
 const dimensionModes = { manual: '手动尺寸', selection: '选中相关', key: '主要尺寸', all: '全部尺寸' };
 
@@ -257,7 +263,7 @@ export function attachChrome(api) {
 		['fillet', '圆角', [], '选择顶点或两条边，输入半径并预览相切连接。'],
 		['chamfer', '倒角', ['等距', '双距', '距离与角度'], '选择顶点或两条边并输入倒角参数。'],
 		['offset', '偏移', ['单边', '双向', '封闭端部'], '选择单边或连续链，输入偏移距离及方向。'],
-		['mirror', '镜像', [], '选择种子和镜像轴，建立对应实体之间的对称关系。'],
+		['mirror', '镜像', [], '选择要复制的实体，拾取直线或中心线作为镜像轴。'],
 		['dynamicMirror', '动态镜像', [], '拾取直线或中心线，随后绘制的实体同步镜像。再次点击关闭。'],
 		['path', '创建路径', [], '选择一条首尾相接的曲线链。'],
 		['block', '创建草图块', [], '选取组内实体，设置插入基点。'],
@@ -287,7 +293,7 @@ export function attachChrome(api) {
 		['collinear', '共线', [], '选择两条直线。'],
 		['midpoint', '中点', [], '选择一个点和一条直线。'],
 		['intersection', '交点', [], '选择一个点和两条曲线。'],
-		['symmetric', '对称', [], '选择两个对象及对称轴。'],
+		['symmetric', '轴对称', [], '选择两个已有对象和一条对称轴。优先使用唯一的构造线，否则最后选择轴线。'],
 		['coradial', '同圆弧', [], '选择两个圆或圆弧。'],
 		['curvature', '曲率连续', [], '选择样条和相接的线、圆弧或样条。'],
 		['perpendicular', '垂直', [], '选择两条直线。'],
@@ -350,7 +356,6 @@ export function attachChrome(api) {
 			shell: '#ffffff',
 			paper: '#f0f1f2',
 			cursorInk: null,
-			edge: '#25303a',
 			under: '#4a7fb5',
 			over: '#b5430f',
 			sel: '#195ead',
@@ -365,7 +370,6 @@ export function attachChrome(api) {
 			shell: '#202328',
 			paper: '#30353b',
 			cursorInk: null,
-			edge: '#e1e6ea',
 			under: '#6f9ecb',
 			over: '#ff9a6b',
 			sel: '#88bcff',
@@ -377,10 +381,9 @@ export function attachChrome(api) {
 			dim: '#c7b4ef',
 		},
 	};
-	const roleNames = {
+	const uiNames = {
 		shell: '外壳',
 		paper: '画布',
-		edge: '轮廓',
 		under: '欠定义',
 		over: '过定义',
 		sel: '选择',
@@ -392,6 +395,9 @@ export function attachChrome(api) {
 		dim: '尺寸',
 		cursorInk: '画布光标',
 	};
+	const colorOrder = ['board', 'silkTop', 'silkBottom', 'cutout', 'maskTop', 'maskBottom', 'keepout', 'keepoutTop', 'keepoutBottom'];
+	const layerNames = Object.fromEntries(colorOrder.map(k => [layerRole(k), layers[k]]));
+	const roleNames = { ...uiNames, ...layerNames };
 	const clone = v => JSON.parse(JSON.stringify(v));
 	const snapOptions = {
 		points: '端点与定义点',
@@ -471,7 +477,7 @@ export function attachChrome(api) {
 			for (const t of ['light', 'dark']) {
 				for (const k of Object.keys(roleNames)) {
 					const v = data.colors?.[t]?.[k];
-					if (/^#[0-9a-f]{6}$/i.test(v || ''))
+					if (typeof v === 'string' && /^#[0-9a-f]{6}$/i.test(v))
 						valid.colors[t][k] = v;
 				}
 			}
@@ -711,7 +717,8 @@ export function attachChrome(api) {
 		const colors = prefs.colors[prefs.theme];
 		const ink = colors.cursorInk || contrastInk(colors.paper);
 		const outline = contrastInk(ink);
-		for (const [k, v] of Object.entries(colors)) root.style.setProperty(`--${k}`, v ?? ink);
+		for (const k of Object.keys(uiNames)) root.style.setProperty(`--${k}`, colors[k] ?? ink);
+		for (const k of Object.keys(layerNames)) root.style.setProperty(`--${k}`, layerColor(k, prefs));
 		root.style.setProperty('--cursor-tool', `${pointerImage(crosshair, ink, outline)} 14 14, crosshair`);
 		root.style.setProperty('--cursor-select', `${pointerImage(arrow, ink, outline)} 2 2, default`);
 		root.style.setProperty('--cursor-outline', outline);
@@ -810,7 +817,7 @@ export function attachChrome(api) {
 		ai: ['prefAI', '外部 AI'],
 		feedback: ['feedback', '问题与建议'],
 	};
-	const displayOptions = { dimensions: '已创建的尺寸标注', centers: '中心线与中心标记', grid: '网格', showDefinitionColors: '按定义状态着色' };
+	const displayOptions = { dimensions: '已创建的尺寸标注', centers: '中心线与中心标记', grid: '网格', showDefinitionColors: '欠定义实体描边' };
 	const shortcutGroups = [
 		['选择', [
 			['单击', '选择实体或定义点'],
@@ -917,29 +924,55 @@ export function attachChrome(api) {
 		const number = places == null ? format(value, pendingUnit) : fixedSketchDecimal(value / units[pendingUnit], places);
 		return `${number} ${pendingUnit}`;
 	}
+	function layerSample() {
+		const stroke = key => `data-preview-layer="${key}" stroke="var(--${key})"`;
+		return `<g fill="none" stroke-width="2">
+			<g ${stroke('edge')}>${box(42, 15, 516, 96, 14)}${ring(67, 63, 9)}${ring(533, 63, 9)}</g>
+			<g ${stroke('keepout')} stroke-dasharray="6 2 1 2">${box(234, 37, 132, 52, 26)}</g>
+			<g ${stroke('cutout')}>${box(250, 53, 100, 20, 10)}</g>
+			${['Top', 'Bottom'].map((side, i) => `<g transform="translate(${146 + i * 308} 63)">
+				<g ${stroke(`keepout${side}`)} stroke-dasharray="6 2 1 2">${box(-56, -33, 112, 66, 6)}</g>
+				<g ${stroke(`silk${side}`)}>${p('M-12 -14H-41V20H41V-14H12')}
+					<text class="mono" text-anchor="middle" y="-10" stroke="none" fill="var(--silk${side})">J${i + 1}</text></g>
+				<g ${stroke(`mask${side}`)}>${[-24, 0, 24].map(x => ring(x, 4, 6)).join('')}</g>
+			</g>`).join('')}
+		</g>`;
+	}
 	function appearance() {
 		const rgb = ['R', 'G', 'B'];
 		const colors = prefs.colors[prefs.theme];
-		const currentColor = () => colors[role] ?? contrastInk(colors.paper);
+		const drawing = Object.hasOwn(layerNames, role);
+		const currentColor = () => drawing ? layerColor(role, prefs) : colors[role] ?? contrastInk(colors.paper);
 		bodyPrefs.innerHTML = `<div class="pref-line"><h2>外观与主题</h2><div class="pref-segment" aria-label="主题">${
 			[['light', 'sun', '浅色'], ['dark', 'moon', '深色']].map(([id, glyph, name]) =>
 				`<button data-palette="${id}" aria-pressed="${prefs.theme === id}">${icon(glyph)}${name}</button>`).join('')}</div></div>
-			<svg class="pref-sample" viewBox="0 0 600 126" role="img" aria-label="草图配色预览">
+			<svg class="pref-sample" viewBox="0 0 600 126" role="img" aria-label="草图配色预览">${drawing
+				? layerSample()
+				: `
 				<g stroke="var(--edge)" stroke-width="2" fill="none"><path d="M97 95V58A26 26 0 0 1 123 32H377L404 59V95Z"/><circle cx="143" cy="64" r="16"/><rect x="226" y="53" width="84" height="22" rx="11"/></g>
 				<path d="M65 64H428M143 13V113M367 18V113" stroke="var(--guide)" stroke-dasharray="13 3 2 3"/>
 				<circle cx="367" cy="64" r="15" stroke="var(--sel)" stroke-width="2.5" fill="var(--sel)" fill-opacity=".08"/>
 				<path d="M378 53L411 20H545" stroke="var(--dim)" fill="none"/><text class="mono" x="418" y="16" fill="var(--dim)">Ø${sampleLength(6)}</text>
 				<path stroke="var(--axisX)" d="M34 99h24M58 99l-6-3v6z" fill="var(--axisX)"/><path stroke="var(--axisY)" fill="var(--axisY)" d="M34 75v24M34 75l-3 6h6z"/>
 				<g transform="translate(478 56)" fill="var(--cursorInk)" stroke="var(--cursor-outline)" stroke-width="2" paint-order="stroke" stroke-linejoin="round"><path d="${crosshair}"/><path transform="translate(43 5)" d="${arrow}"/></g>
-			</svg>
-			<h3>界面与图元颜色</h3><div class="pref-swatches">${Object.entries(roleNames).map(([id, name]) =>
+				`}</svg>
+			<div class="pref-line pref-color-groups">
+				<div class="pref-segment" aria-label="颜色分组"><button data-color-group="paper" aria-pressed="${!drawing}">界面与图元</button><button data-color-group="edge" aria-pressed="${drawing}">绘制层</button></div>
+				${drawing ? '<small id="pcbColorStatus" role="status"></small><button id="readPcbColors" title="复制当前 PCB 的图层颜色，保留挖槽颜色">从 PCB 取色</button>' : ''}
+			</div>
+			<div class="pref-swatches${drawing ? ' pref-layer-swatches' : ''}">${Object.entries(drawing ? layerNames : uiNames).map(([id, name]) =>
 				`<button data-role="${id}" aria-pressed="${id === role}" title="调整${name}颜色"><i style="background:var(--${id})"></i>${name}</button>`).join('')}
-				<label class="pref-check"><input id="autoCursor" type="checkbox" ${checked(!colors.cursorInk)}>根据画布自动切换黑白光标</label></div>
+				${drawing ? '' : `<label class="pref-check"><input id="autoCursor" type="checkbox" ${checked(!colors.cursorInk)}>根据画布自动切换黑白光标</label>`}</div>
 			<div class="pref-picker"><b>${roleNames[role]}</b><input id="wheel" type="color" aria-label="${roleNames[role]}色盘"><span id="hex" class="mono"></span>
 			<div class="pref-rgb">${rgb.map(k => `<label>${k}<input class="mono" id="rgb${k}" type="number" min="0" max="255" step="1" required></label>`).join('')}</div></div>`;
 		function shade(hex, fromRGB) {
 			$('wheel').value = hex;
 			$('hex').textContent = hex.toUpperCase();
+			const paper = brightness(colors.paper);
+			for (const group of bodyPrefs.querySelectorAll('[data-preview-layer]')) {
+				const rim = layerRim(layerColor(group.dataset.previewLayer, prefs), paper);
+				group.style.filter = rim ? `drop-shadow(0 0 1px ${rim}) drop-shadow(0 0 .5px ${rim})` : '';
+			}
 			if (!fromRGB)
 				rgb.forEach((k, i) => { $(`rgb${k}`).value = Number.parseInt(hex.slice(1 + 2 * i, 3 + 2 * i), 16); });
 		}
@@ -952,11 +985,49 @@ export function attachChrome(api) {
 			shade(currentColor(), fromRGB);
 		}
 		shade(currentColor());
-		$('autoCursor').onchange = (e) => {
-			colors.cursorInk = e.target.checked ? null : contrastInk(colors.paper);
-			applyStyle();
-			shade(currentColor());
-		};
+		if (drawing) {
+			const button = $('readPcbColors');
+			const status = $('pcbColorStatus');
+			button.onclick = async () => {
+				const initialColor = colors[role];
+				button.disabled = true;
+				status.textContent = '正在取色…';
+				try {
+					const items = await api.editor()?.pcb_Layer?.getAllLayers?.();
+					// 关闭设置、切换主题或更换色块后，忽略旧请求。
+					if (!modal.open || !button.isConnected)
+						return;
+					const palette = pcbLayerColors(items);
+					const count = Object.keys(palette).length;
+					if (colors[role] !== initialColor) {
+						status.textContent = '已保留手动修改';
+						return;
+					}
+					if (!count) {
+						status.textContent = items ? '未读取到有效图层颜色' : '请在 PCB 编辑器中取色';
+						return;
+					}
+					Object.assign(colors, palette);
+					applyStyle();
+					draw();
+					shade(currentColor());
+					status.textContent = `已读取 ${count} 个图层颜色`;
+				}
+				catch {
+					status.textContent = '取色失败，请检查当前 PCB';
+				}
+				finally {
+					button.disabled = false;
+				}
+			};
+		}
+		else {
+			$('autoCursor').onchange = (e) => {
+				colors.cursorInk = e.target.checked ? null : contrastInk(colors.paper);
+				applyStyle();
+				shade(currentColor());
+			};
+		}
 		$('wheel').oninput = e => useColor(e.target.value);
 		for (const k of rgb) {
 			const input = $(`rgb${k}`);
@@ -1041,8 +1112,8 @@ export function attachChrome(api) {
 				<div class="pref-line pref-read"><h3>读取板框</h3>
 					<label class="pref-check"><input type="checkbox" id="readLayersEnabled" ${checked(prefs.readLayersEnabled)}>同时读取其他图层</label></div>
 				<div id="readLayerList">${referenceLayers.map(k =>
-					`<div class="pref-layer"><label class="pref-check"><input type="checkbox" data-read-layer="${k}"><i style="background:${pcbReferenceColor(k, prefs)}"></i>${layers[k]}</label>
-						<select data-read-mode="${k}" aria-label="${layers[k]}读取方式"><option value="off" hidden disabled>不读取</option><option value="reference">仅参考</option><option value="edit">原位编辑</option></select></div>`).join('')}</div>
+					`<div class="pref-layer"><label class="pref-check"><input type="checkbox" data-read-layer="${k}">${readLayerSwatch(k)}${readLayerName(k)}</label>
+						<select data-read-mode="${k}" aria-label="${readLayerName(k)}读取方式"><option value="off" hidden disabled>不读取</option><option value="reference">仅参考</option><option value="edit">原位编辑</option></select></div>`).join('')}</div>
 				<hr><div class="pref-line pref-read"><h3>几何捕捉</h3><div class="pref-check">${checkbox('snapEnabled', '启用对象捕捉')}${prefs.shortcuts.snapToggle ? `<kbd>${shortcutLabel(prefs.shortcuts.snapToggle)}</kbd>` : ''}</div></div>
 				<div class="pref-pair">${Object.entries(snapOptions).map(([k, label]) =>
 					`<label class="pref-check"><input type="checkbox" data-snap="${k}" ${checked(prefs.snap[k])}>${snapIcon(snapSymbols[k])}${label}</label>`).join('')}</div>
@@ -1128,9 +1199,10 @@ export function attachChrome(api) {
 		...['MCP', '几何范围', '访问权限', '连接状态', '外部调用', '提交修改预览', '放置到 PCB'].map(label => ({ page: 'ai', label })),
 		...Object.entries(pages).map(([page, [, label]]) => ({ page, label })),
 		...['浅色', '深色', '色盘与 RGB 颜色'].map(label => ({ page: 'colors', label })),
+		...['绘制层颜色', '从 PCB 取色'].map(label => ({ page: 'colors', color: 'edge', label })),
 		...Object.entries(roleNames).map(([color, label]) => ({ page: 'colors', color, label })),
 		...['长度单位', '小数位', '尺寸显示范围', ...Object.values(dimensionModes), ...Object.values(displayOptions)].map(label => ({ page: 'view', label })),
-		...['读取板框', '同时读取其他图层', '不读取', '仅参考', '原位编辑', ...referenceLayers.map(k => layers[k]), '启用对象捕捉', '延长线吸附范围', ...Object.values(snapOptions)].map(label => ({ page: 'snap', label })),
+		...['读取板框', '同时读取其他图层', '不读取', '仅参考', '原位编辑', ...referenceLayers.map(readLayerName), '启用对象捕捉', '延长线吸附范围', ...Object.values(snapOptions)].map(label => ({ page: 'snap', label })),
 		...['顶部工具栏', '左侧工具栏', '单列与双列'].map(label => ({ page: 'tools', label })),
 		...Object.entries(cmds).map(([tool, command]) => ({ page: 'tools', tool, label: command.name })),
 		{ page: 'shortcuts', label: '鼠标四向手势' },
@@ -1230,8 +1302,8 @@ export function attachChrome(api) {
 			return;
 		if (el.dataset.result != null)
 			return openResult(topics()[Number(el.dataset.result)]);
-		if (el.dataset.role) {
-			role = el.dataset.role;
+		if (el.dataset.role || el.dataset.colorGroup) {
+			role = el.dataset.role || el.dataset.colorGroup;
 			appearance();
 			bodyPrefs.querySelector(`[data-role="${role}"]`)?.focus();
 		}

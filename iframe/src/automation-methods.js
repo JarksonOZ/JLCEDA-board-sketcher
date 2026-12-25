@@ -32,7 +32,7 @@ export const methodHelp = {
 	getSketch: {
 		title: '读取授权范围内的草图快照',
 		params: { target: targetParam },
-		returns: '返回 target、revision、unit、entities 和 selected。constraints 与 contours 按权限和范围提供。板框或全部范围且允许尺寸关系时，featureCandidates 为待重建特征，features 为已建立特征。读取草图不会重新导入 PCB。',
+		returns: '返回 target、revision、unit、entities 和 selected。已有单层禁止区域若标为 keepout，以只读字段 pcbLayerId 为准。新建 keepout 为多层。constraints 与 contours 按权限和范围提供。板框或全部范围且允许尺寸关系时，featureCandidates 为待重建特征，features 为已建立特征。至少 3 个同尺寸直槽可识别为圆周阵列 slotCircular 或单排等距阵列 slotLinear。可编辑字段以各自的 params 为准。读取草图不会重新导入 PCB。',
 		example: {
 			input: { target },
 			output: { ok: true, target, revision: 3, unit: 'mm', entities: [], selected: [], contours: [] },

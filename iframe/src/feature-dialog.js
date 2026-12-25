@@ -2,12 +2,12 @@ import { pathOf } from './canvas.js';
 import { format, numberInput, outlines, units } from './geometry.js';
 import { layers } from './pcb-layers.js';
 import { fixedSketchDecimal } from './precision.js';
-import { featureCandidates, featureList, fieldLabels, fieldUnit, overlap, previewFeatures } from './reconstruction.js';
+import { featureCandidates, featureList, fieldLabel, fieldUnit, overlap, previewFeatures } from './reconstruction.js';
 import { sheetName } from './sheets.js';
 import { physicalBox } from './topology.js';
 
 const $ = id => document.getElementById(id);
-const symbols = { symmetry: 'mirror', circular: 'polar', arcslot: 'slot' };
+const symbols = { symmetry: 'mirror', circular: 'polar', slotCircular: 'polar', slotLinear: 'linear', arcslot: 'slot' };
 function element(tag, value) {
 	const node = document.createElement(tag);
 	if (value != null)
@@ -67,7 +67,11 @@ export function openFeatures(doc, selected, ui, solve, apply) {
 	const rows = $('featureRows');
 	const editor = $('featureEditor');
 	const existing = featureList(doc);
-	const candidates = featureCandidates(doc, selected.length ? selected : undefined);
+	let scope = selected.length ? selected : undefined;
+	let candidates = featureCandidates(doc, scope);
+	// 选区内没有候选时才额外检查整张草图，避免把选区为空误报为全图为空。
+	const allCandidates = scope && !candidates.length ? featureCandidates(doc) : [];
+	const hasDimensions = doc.constraints.some(c => c.dimension && !c.reference && !c.internal && !c.dangling && !c.broken);
 	const inputs = new Map();
 	const checked = new Set();
 	const pending = new Map();
@@ -75,7 +79,7 @@ export function openFeatures(doc, selected, ui, solve, apply) {
 	const places = ui.prefs.dimensionDecimals;
 	const icon = f => ui.icon(symbols[f.kind] || f.kind);
 	const bound = new Set((doc.pcbEdits || []).flatMap(e => e.members));
-	let list = candidates.length ? candidates : existing;
+	let list = candidates.length || !existing.length ? candidates : existing;
 	let current = list.find(f => f.ids.some(id => selected.includes(id))) || list[0];
 	let trial;
 	let focus = false;
@@ -99,8 +103,12 @@ export function openFeatures(doc, selected, ui, solve, apply) {
 		for (const [f, row] of inputs) {
 			const params = changes.get(f.id)?.after || f.params;
 			const key = ['radius', 'diameter', 'width', 'spacing'].find(k => k in params);
-			const title = params.count ? f.title.replace(/\d+ 孔$/, `${params.count * (params.rows || 1)} 孔`) : f.title;
-			row.querySelector('button span').textContent = title;
+			const title = params.count ? f.title.replace(/\d+ (孔|槽)$/, `${params.count * (params.rows || 1)} $1`) : f.title;
+			// 列表行优先显示槽数，悬停和右侧编辑区保留完整的阵列名称。
+			const button = row.querySelector('button');
+			button.querySelector('span').textContent = title.replace(/^直槽(圆周|线性)阵列/, '$1');
+			if (!button.disabled)
+				row.title = title;
 			if (current === f)
 				editor.querySelector('h3 span').textContent = title;
 			const value = row.querySelector('small');
@@ -149,12 +157,13 @@ export function openFeatures(doc, selected, ui, solve, apply) {
 				changes.push({ featureId: f.id, values });
 			}
 			if (checked.size || changes.length) {
-				trial = previewFeatures(doc, [...checked], changes, solve, selected.length ? selected : undefined);
+				trial = previewFeatures(doc, [...checked], changes, solve, scope);
 				notify(['预览通过', checked.size && `重建 ${checked.size} 项`, changes.length && `修改 ${changes.length} 项`].filter(Boolean).join('  ·  '));
 				$('applyFeatures').disabled = false;
 			}
 			else {
-				notify(candidates.length ? '勾选要重建的特征，或直接编辑参数' : existing.length ? '选择特征编辑参数' : '没有可编辑的板框特征');
+				const empty = hasDimensions ? '可在草图中双击已有驱动尺寸进行修改' : '支持重建圆角、槽、孔组和对称轮廓';
+				notify(candidates.length ? '勾选要重建的特征，或直接编辑参数' : existing.length ? '选择特征编辑参数' : empty);
 			}
 		}
 		catch (error) {
@@ -163,14 +172,26 @@ export function openFeatures(doc, selected, ui, solve, apply) {
 		repaint();
 	}
 	function rowsForTab() {
+		$('featureSheet').textContent = sheetName(doc) + (scope ? `  /  选中 ${scope.length} 个实体` : '');
 		$('newFeatures').textContent = `待重建 ${candidates.length}`;
 		$('liveFeatures').textContent = `已定义 ${existing.length}`;
 		$('newFeatures').setAttribute('aria-pressed', String(list === candidates));
 		$('liveFeatures').setAttribute('aria-pressed', String(list === existing));
 		inputs.clear();
 		rows.replaceChildren();
-		if (!list.length)
+		if (!list.length && list === candidates && allCandidates.length) {
+			const showAll = element('button', `查看全部（${allCandidates.length}）`);
+			showAll.className = 'standard';
+			showAll.onclick = () => {
+				scope = undefined;
+				candidates = allCandidates;
+				activate(candidates);
+			};
+			rows.append(element('p', '选区内没有可重建特征'), showAll);
+		}
+		else if (!list.length) {
 			rows.append(element('p', list === candidates ? '未识别到可重建特征' : '暂无已定义特征'));
+		}
 		for (const f of list) {
 			const row = element('div');
 			row.className = 'feature-row';
@@ -231,7 +252,7 @@ export function openFeatures(doc, selected, ui, solve, apply) {
 			: [];
 		for (const [key, v] of Object.entries(f.params)) {
 			const label = element('label');
-			const name = key === 'angle' && ['circular', 'arcslot'].includes(f.kind) ? '起始角' : key === 'count' && f.params.rows ? '列数' : key === 'radius' && f.kind === 'arcslot' ? '中心线半径' : fieldLabels[key];
+			const name = fieldLabel(f, key);
 			const input = element('input');
 			input.setAttribute('aria-label', name);
 			input.autocomplete = 'off';
@@ -285,7 +306,6 @@ export function openFeatures(doc, selected, ui, solve, apply) {
 		renderFields();
 		preview();
 	}
-	$('featureSheet').textContent = sheetName(doc) + (selected.length ? `  /  选中 ${selected.length} 个实体` : '');
 	$('newFeatures').onclick = () => activate(candidates);
 	$('liveFeatures').onclick = () => activate(existing);
 	$('focusFeature').onclick = () => {

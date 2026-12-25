@@ -1,7 +1,7 @@
 import { corner, drawEntity } from './commands.js';
 import { problems, validateDerivedGeometry } from './constraint-review.js';
 import { add, copy, curvePieces, dist, entity, entityPoints, point, polar, xy } from './geometry.js';
-import { layers, pcbOutputs, textLayer } from './pcb-layers.js';
+import { keepoutLayer, layers, pcbOutputs, textLayer } from './pcb-layers.js';
 import { featureCandidates, featureList, previewFeatures } from './reconstruction.js';
 import { maxTransformCopies, transformSketch } from './sketch-transform.js';
 import { measure, radians, setDimensionValue } from './solver.js';
@@ -104,6 +104,8 @@ export function sketchGeometry(d, selection = [], scope = 'board', dimensions = 
 	const entities = visible.map((e) => {
 		const points = entityPoints(e).map(id => ({ id, x: d.points[id].x, y: d.points[id].y }));
 		const data = { id: e.id, kind: e.kind, layer: e.layer || 'board', construction: !!e.construction, points };
+		if (data.layer === 'keepout' && e.singleLayerKeepout && keepoutLayer(e.pcbLayerId))
+			data.pcbLayerId = e.pcbLayerId;
 		if (originals.has(e.id))
 			data.inPlace = true;
 		if (e.r !== undefined)

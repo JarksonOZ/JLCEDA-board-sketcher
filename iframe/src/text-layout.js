@@ -141,6 +141,10 @@ export function textFromFields(values) {
 		});
 		if (textStyle.advance < 0)
 			throw new Error('沿路径起始偏移须大于或等于零');
+		if (textStyle.path.length && Number.isFinite(values.textPathStartAngle))
+			textStyle.pathStartAngle = values.textPathStartAngle;
+		if (textStyle.path.length && values.textPathOpposite)
+			textStyle.pathOpposite = true;
 	}
 	return { ...data, flipped: !!values.textMirror, textStyle };
 }
@@ -181,21 +185,38 @@ function richCharacters(text, style) {
 	}
 	return result;
 }
-export function textPath(d, ids, backwards) {
+export function mirrorTextPath(d, style, direction) {
+	// 翻转文字已经使取点距离反向。若镜像路径的参数顺序不变，要把路径也反向。
+	const kind = d.entities[style.path[0]].kind;
+	if (kind === 'circle')
+		style.pathStartAngle = dir(direction(style.pathStartAngle || 0));
+	if (kind === 'slot' || kind === 'parabola')
+		style.pathOpposite = !style.pathOpposite;
+	if (!['circle', 'slot', 'ellipse', 'polygon'].includes(kind))
+		style.pathReverse = !style.pathReverse;
+}
+export function textPath(d, ids, backwards, style = {}) {
 	const curves = ids.flatMap((id) => {
 		const e = d.entities[id];
 		if (!e || !e.p?.length || ['point', 'text'].includes(e.kind))
 			throw new Error('文字路径已失效，请重新选择连续曲线');
-		return curvePieces(d, e, 0.002).map(p => ({ ...p, owner: id }));
+		let pieces = curvePieces(d, e, 0.002);
+		// 抛物线反射后参数区间反向。组链前恢复首段顺序，闭合路径才从同一个接缝起排。
+		if (style.pathOpposite && id === ids[0] && e.kind === 'parabola')
+			pieces = pieces.reverse().map(reverse);
+		return pieces.map(p => ({ ...p, owner: id }));
 	});
 	const paths = chains(curves);
 	if (paths.length !== 1)
 		throw new Error('请选择一条连续的文字路径');
+	// 直槽的默认起点在轴线左侧，镜像后对应右侧圆弧的起点。
+	if (style.pathOpposite && d.entities[ids[0]].kind === 'slot')
+		paths[0].unshift(paths[0].pop());
 	const order = backwards ? paths[0].slice().reverse().map(reverse) : paths[0];
 	const parts = [];
 	let total = 0;
 	for (const piece of order) {
-		const first = piece.k === 'C' ? add(piece.c, xy(piece.r, 0)) : null;
+		const first = piece.k === 'C' ? add(piece.c, polar(style.pathStartAngle || 0, piece.r)) : null;
 		const p = first ? A(first, first, piece.c, backwards ? -TAU : TAU) : piece;
 		const length = lengthOf(p);
 		parts.push({ p, length, from: total });
@@ -271,7 +292,7 @@ export function outlineText(d, group) {
 		if (ch.ch !== '\r')
 			lines.at(-1).push(ch);
 	}
-	const path = style.path.length ? textPath(d, style.path, style.pathReverse) : null;
+	const path = style.path.length ? textPath(d, style.path, style.pathReverse, style) : null;
 	const anchor = d.points[e.p[0]];
 	const mirror = !!e.flipped !== ['silkBottom', 'maskBottom'].includes(e.layer);
 	const map = group.map || (p => p);

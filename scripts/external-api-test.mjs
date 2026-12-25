@@ -174,11 +174,16 @@ async function run() {
 			assert.equal((await help('createSheet')).code, 'PERMISSION_DENIED');
 			const board = await configure({ scope: 'board', dimensions: false });
 			assert.ok(board.includes('createSheet') && !board.includes('text') && !board.includes('setDimension'));
+			assert.deepEqual(Object.keys((await help('circle')).layers).sort(), ['board', 'cutout']);
 			for (const op of ['text', 'setDimension'])
 				assert.equal((await help(op)).code, 'PERMISSION_DENIED');
 
 			const all = await configure({ scope: 'all', dimensions: true });
 			assert.equal(all.length, 16);
+			const { layers } = await help('circle');
+			assert.match(layers.keepoutTop, /顶层/);
+			assert.match(layers.keepoutBottom, /底层/);
+			assert.match(layers.keepout, /多层/);
 			const { target, revision } = await m.getContext({ workspaceId });
 			const preview = await m.preview({
 				target,

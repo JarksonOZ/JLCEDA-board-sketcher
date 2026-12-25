@@ -1,18 +1,20 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { init_planegcs_module } from '@salusoft89/planegcs';
+import { drawScene } from '../iframe/src/canvas.js';
 import { corner, cut, drawEntity } from '../iframe/src/commands.js';
 import { locksForRound, problems, repairOptions, solveEdit } from '../iframe/src/constraint-review.js';
 import { planDefinition } from '../iframe/src/fully-define.js';
 import { blank, copy, curvatureFrame, curvePieces, dist, entity, nearestPiece, outlines, point, rule, xy } from '../iframe/src/geometry.js';
+import { layerColor, pcbLayerColors } from '../iframe/src/layer-colors.js';
 import { nativeSolve } from '../iframe/src/native.js';
-import { pcbOutputs, textPlacement } from '../iframe/src/pcb-layers.js';
+import { layerLabel, layers, pcbOutputs, textPlacement } from '../iframe/src/pcb-layers.js';
 import { activateSheet, addSheet, deleteSheet, projectEntities, referenceSnapSketch, reserveSheetIds, syncSketchReferences, visibleReferences } from '../iframe/src/sheets.js';
 import { defaultShortcuts, isMac, keyChord, loadShortcuts, shortcutAction } from '../iframe/src/shortcuts.js';
 import { copySketchSelection, cutSketchSelection, pasteSketchSelection } from '../iframe/src/sketch-clipboard.js';
 import { calibratePicture, dragPicture, pictureContains, pictureCorners } from '../iframe/src/sketch-picture.js';
 import { snapCandidates } from '../iframe/src/snaps.js';
-import { createRelation, entityMobility, solveModel } from '../iframe/src/solver.js';
+import { addConcentricGroup, createRelation, entityMobility, makeDimension, selectionDof, sharedTangentPoint, solveModel } from '../iframe/src/solver.js';
 import { boardContours } from '../iframe/src/topology.js';
 
 const wasm = new URL('../node_modules/@salusoft89/planegcs/dist/planegcs_dist/planegcs.wasm', import.meta.url);
@@ -264,6 +266,109 @@ test('PCB line snaps stay external and converted lettering keeps its visual orie
 	assert.equal(d.entities[retained].layer, 'silkBottom');
 	sheet.points[sheet.entities[line].p[1]].y = 20;
 	near(end(syncSketchReferences(d, solve).book, edge), xy(10, 6));
+});
+
+test('两圆分担 X、Y，双弧共弦，跨层同心保留驱动和整图、选区的自由度差异', () => {
+	const d = blank();
+	const center = () => point(d, xy(40, 25));
+	const a = point(d, xy(32.6, 25));
+	const b = point(d, xy(47.4, 25));
+	const inner = entity(d, 'circle', [center()], { r: 2.5 });
+	const upper = entity(d, 'arc', [center(), a, b], { cw: true, layer: 'keepout' });
+	const lower = entity(d, 'arc', [center(), b, a], { cw: true, layer: 'keepout' });
+	const outer = entity(d, 'circle', [center()], { r: 9.9, layer: 'keepout' });
+	const text = shape(d, 'text', [[14, 21]], { text: 'TEST', height: 4, layer: 'silkTop', rotation: 0 });
+	const dimension = (type, refs, reference = false) => rule(d, type, refs, makeDimension(d, type, refs, xy(15, 40), reference));
+	const ids = [inner, upper, lower, outer];
+	const items = new Map();
+	dimension('diameter', [inner]);
+	dimension('diameter', [outer]);
+	dimension('radius', [upper]);
+	dimension('hdist', ['O', d.entities[inner].p[0]]);
+	dimension('vdist', ['O', d.entities[outer].p[0]]);
+	dimension('radius', [lower], true);
+	const health = solve(d);
+	assert.equal(health.dof, 9);
+	assert.equal(selectionDof(d, ids, items), 7);
+	assert.deepEqual([...items.values()], [1, 4, 4, 1]);
+	assert.equal(selectionDof(d, [d.entities[inner].p[0], d.entities[outer].p[0]]), 2);
+	assert.equal(entityMobility(d, text).dof, 2);
+	const original = copy(d);
+	const relations = addConcentricGroup(d, ids);
+	assert.equal(relations.length, 3);
+	const after = solveEdit(d, health, relations, native, original);
+	assert.equal(after.dof, 4);
+	assert.deepEqual(problems(after), []);
+	assert.equal(selectionDof(d, ids, items), 2);
+	assert.deepEqual([...items.values()], [0, 2, 2, 0]);
+	assert.throws(() => addConcentricGroup(d, ids), /同心关系/);
+	d.constraints.find(c => c.type === 'hdist').value = 41;
+	assert.equal(solve(d).dof, 4);
+	for (const id of ids)
+		near(d.points[d.entities[id].p[0]], xy(41, 25));
+	near(d.points[d.entities[text].p[0]], xy(14, 21));
+});
+
+test('绘制层取色只覆盖可用的 PCB 色值，挖槽独立，浅深主题互不覆盖', () => {
+	const keys = Object.keys(layers);
+	for (const theme of ['light', 'dark'])
+		assert.equal(new Set(keys.map(k => layerColor(k, { theme }))).size, keys.length);
+	const palette = pcbLayerColors([
+		{ id: 1, color: '#ff0000' },
+		{ id: 2, color: '808000' },
+		{ id: 3, color: '#FFFFFF' },
+		{ id: 4, color: '' },
+		{ id: 5, color: '#zzzzzz' },
+		{ id: 11, color: '#AFAFAF' },
+		{ id: 12, color: '#0080c0' },
+		{ id: 42, color: '#FF00FF' },
+	]);
+	assert.deepEqual(palette, { keepoutTop: '#ff0000', keepoutBottom: '#808000', silkTop: '#ffffff', edge: '#afafaf', keepout: '#0080c0' });
+	const prefs = { theme: 'light', colors: { light: { cutout: '#123456', ...palette } } };
+	assert.equal(layerColor('board', prefs), '#afafaf');
+	assert.equal(layerColor('cutout', prefs), '#123456');
+	assert.notEqual(layerColor('silkTop', { ...prefs, theme: 'dark' }), '#ffffff');
+});
+
+test('新建图形、文字和 PCB 参考层共用图层色，保留选中和冲突反馈', () => {
+	const d = blank();
+	const id = shape(d, 'circle', [[5, 5]], { layer: 'silkTop', r: 2 });
+	shape(d, 'text', [[2, 3]], { layer: 'silkTop', text: 'J1', height: 2, rotation: 0 });
+	const pcbReference = blank();
+	shape(pcbReference, 'circle', [[1, 1]], { layer: 'silkTop', r: 1 });
+	const prefs = { theme: 'light', colors: { light: { silkTop: '#ffffff' } } };
+	const render = (ctx = {}) => {
+		const svg = {};
+		drawScene(svg, { w: 500, h: 400, ox: 20, oy: 360, s: 12 }, d, prefs, {
+			selection: [],
+			picks: [],
+			overDefined: new Set(),
+			fullyDefined: new Set(),
+			pcbReference,
+			...ctx,
+		});
+		return svg.innerHTML;
+	};
+	const svg = render();
+	assert.match(svg, /data-pcb-layer="silkTop" style="--guide:#ffffff"/);
+	assert.match(svg, /stroke-width="1.9" fill="none" stroke="#ffffff"/);
+	assert.match(svg, /<text [^>]*fill="#ffffff"/);
+	assert.match(svg, /stroke-opacity=".75" stroke-width="3.5"/);
+	assert.match(render({ selection: [id] }), /stroke-width="2.4" fill="none" stroke="var\(--sel\)"/);
+	assert.match(render({ conflicts: [id] }), /stroke-width="1.9" fill="none" stroke="var\(--error\)"/);
+});
+
+test('内层禁止区域的副本默认保留层号，明确指定目标层后按目标层放置', () => {
+	const sheet = blank();
+	const id = shape(sheet, 'circle', [[4, 5]], { r: 1, layer: 'keepout', singleLayerKeepout: true, pcbLayerId: 15 });
+	const clip = copySketchSelection(sheet, [id]);
+	for (const [layer, expected] of [[null, 15], ['keepoutTop', 1], ['keepoutBottom', 2], ['keepout', 12]]) {
+		const target = blank();
+		const [copy] = pasteSketchSelection(target, clip, { layer });
+		assert.equal(pcbOutputs(target)[0].layer, expected);
+		const e = target.entities[copy];
+		assert.equal(layerLabel(e.layer, e.pcbLayerId), layer ? layers[layer] : '内层1禁止区域');
+	}
 });
 
 test('Single-layer PCB keepouts support center snaps and construction copies without widening the prohibition', () => {
@@ -761,4 +866,102 @@ test('Small isolated components share one native solve', () => {
 	assert.equal(stats.dof, 3);
 	assert.ok(stats.fullyDefined.includes(id));
 	assert.ok(!stats.fullyDefined.includes(free));
+});
+
+test('捕捉圆心只生成同心，圆心坐标与两个直径分别驱动，改坐标后两圆一起移动', () => {
+	const d = blank();
+	const first = shape(d, 'circle', [[40, 25]], { r: 2.5 });
+	const [center] = snapCandidates(d, xy(40.01, 25), 0.1, { centers: true }, null, 'circle');
+	const [second] = drawEntity(d, 'circle', 0, [center, xy(47.4, 25)], { infer: true });
+	assert.deepEqual(d.constraints.map(c => [c.type, ...c.refs]), [['concentric', first, second]]);
+	assert.equal(solve(d).dof, 4);
+	const dimension = (type, refs) => rule(d, type, refs, makeDimension(d, type, refs, xy(50, 28)));
+	const refs = ['O', d.entities[first].p[0]];
+	const x = dimension('hdist', refs);
+	dimension('vdist', refs);
+	assert.equal(solve(d).dof, 2);
+	dimension('diameter', [first]);
+	dimension('diameter', [second]);
+	x.value = 42;
+	const health = solve(d);
+	assert.equal(health.dof, 0);
+	assert.deepEqual(problems(health), []);
+	for (const id of [first, second])
+		near(d.points[d.entities[id].p[0]], xy(42, 25));
+});
+
+test('圆弧圆心可与原点切换捕捉，关闭推断、参考图形和计算圆心不会自动绑定', () => {
+	const d = blank();
+	const options = { centers: true, points: true };
+	const [origin] = snapCandidates(d, xy(0, 0), 0.1, options);
+	const [arc] = drawEntity(d, 'arc', 0, [origin, xy(6, 0), xy(0, 6)], { infer: true });
+	const candidates = snapCandidates(d, xy(0, 0), 0.1, options, null, 'circle');
+	assert.deepEqual(candidates.map(c => c.snapType), ['origin', 'center']);
+	const center = candidates[1];
+	const [circle] = drawEntity(d, 'circle', 0, [center, xy(3, 0)], { infer: true });
+	const [other] = drawEntity(d, 'arc', 0, [center, xy(-5, 0), xy(0, -5)], { infer: true });
+	assert.deepEqual(d.constraints.map(c => c.type), ['coincident', 'concentric', 'concentric']);
+	assert.deepEqual(d.constraints.slice(1).map(c => c.refs), [[arc, circle], [arc, other]]);
+	assert.deepEqual(problems(solve(d)), []);
+	drawEntity(d, 'circle', 0, [center, xy(2, 0)], { infer: false });
+	drawEntity(d, 'circle', 0, [xy(0, 0), xy(8, 0)], { infer: true });
+	drawEntity(d, 'circle', 0, [{ ...center, ref: `pcb/${arc}/${center.ref}` }, xy(10, 0)], { infer: true });
+	drawEntity(d, 'circle', 1, [center, xy(4, 0), xy(2, 2)], { infer: true });
+	drawEntity(d, 'circle', 2, [center, xy(8, 0)], { infer: true });
+	assert.equal(d.constraints.length, 3);
+});
+
+test('原点延长线与圆心到象限点只添加一次水平或竖直限制', () => {
+	for (const axis of ['horizontal', 'vertical']) {
+		const d = blank();
+		const opts = { points: true, guides: true, orthogonal: true };
+		const [start] = snapCandidates(d, xy(0, 0), 0.1, opts);
+		const [finish] = snapCandidates(d, axis === 'horizontal' ? xy(20, 0) : xy(0, 20), 0.1, opts, start, 'line');
+		const [line] = drawEntity(d, 'line', 0, [start, finish], { infer: true });
+		assert.deepEqual(d.constraints.filter(c => c.type === axis).map(c => c.refs), [[line]]);
+		const health = solve(d);
+		assert.equal(health.dof, 1);
+		assert.deepEqual(problems(health), []);
+	}
+	for (const reverse of [true, false]) {
+		const d = blank();
+		shape(d, 'circle', [[4, 5]], { r: 3 });
+		const [center] = snapCandidates(d, xy(4, 5), 0.1, { centers: true });
+		const [end] = snapCandidates(d, xy(7, 5), 0.1, { quadrants: true });
+		drawEntity(d, 'line', 0, reverse ? [end, center] : [center, end], { infer: true });
+		const health = solve(d);
+		assert.equal(health.dof, 3);
+		assert.deepEqual(problems(health), []);
+	}
+});
+
+test('端点吸附切点时相切独立生效，切点须由实际重合关系确定', () => {
+	for (const kind of ['circle', 'arc']) {
+		const d = blank();
+		const id = kind === 'circle' ? shape(d, kind, [[20, 20]], { r: 5 }) : shape(d, kind, [[20, 20], [15, 20], [25, 20]]);
+		const a = xy(10, 12);
+		const [b] = snapCandidates(d, xy(21.351, 15.186), 0.1, { tangents: true }, a, 'line');
+		const [line] = drawEntity(d, 'line', 0, [a, b], { infer: true });
+		assert.deepEqual(d.constraints.map(c => c.type), ['coincident', 'tangent']);
+		const health = solve(d);
+		assert.equal(health.backend, 'PlaneGCS');
+		assert.equal(health.dof, kind === 'circle' ? 5 : 7);
+		assert.deepEqual(problems(health), []);
+		const target = d.entities[line];
+		const contact = () => sharedTangentPoint(d, target, d.entities[id]);
+		assert.equal(contact(), target.p[1]);
+		createRelation(d, 'fix', [id]);
+		const start = createRelation(d, 'fix', [target.p[0]]);
+		start.fixed.pts[0].x += 1;
+		assert.equal(solve(d).dof, 0);
+		const [p, q] = target.p.map(key => d.points[key]);
+		assert.ok(Math.abs(Math.hypot(q.x - 20, q.y - 20) - 5) < 1e-6);
+		assert.ok(Math.abs((q.x - p.x) * (q.x - 20) + (q.y - p.y) * (q.y - 20)) < 1e-6);
+		const extra = rule(d, 'coincident', [target.p[0], id]);
+		assert.equal(contact(), undefined);
+		extra.dangling = true;
+		assert.equal(contact(), target.p[1]);
+		d.constraints[0].reference = true;
+		assert.equal(contact(), undefined);
+	}
 });

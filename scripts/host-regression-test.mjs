@@ -1,10 +1,15 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { init_planegcs_module } from '@salusoft89/planegcs';
 import { drawEntity, erase } from '../iframe/src/commands.js';
-import { blank, xy } from '../iframe/src/geometry.js';
-import { openHost } from '../iframe/src/host.js';
+import { blank, point, xy } from '../iframe/src/geometry.js';
+import { decodeSource, openHost } from '../iframe/src/host.js';
+import { inferPCBRelations } from '../iframe/src/import-relations.js';
+import { nativeSolve } from '../iframe/src/native.js';
 import { textPlacement } from '../iframe/src/pcb-layers.js';
-import { addSheet } from '../iframe/src/sheets.js';
+import { featureCandidates, previewFeatures } from '../iframe/src/reconstruction.js';
+import { addSheet, importPCBEdits, replaceBoardGeometry } from '../iframe/src/sheets.js';
+import { solveModel } from '../iframe/src/solver.js';
 
 // 4.1.128 的列表接口有时只返回多边形的前几段，需调用 get(id) 获取完整轮廓。
 // 这些测试只修改内存中的数据。
@@ -70,6 +75,156 @@ function box(width = 30) {
 	return d;
 }
 const minimumY = d => Math.min(...Object.values(d.entities).flatMap(e => e.p.map(id => d.points[id].y)));
+
+const wasm = new URL('../node_modules/@salusoft89/planegcs/dist/planegcs_dist/planegcs.wasm', import.meta.url);
+const module = await init_planegcs_module({ locateFile: () => wasm.href });
+const native = (d, move) => nativeSolve(d, module, move);
+const solve = d => solveModel(d, null, native);
+
+function denseCircle(x, radius = 400) {
+	const points = Array.from({ length: 512 }, (_, i) => [
+		x + radius * Math.cos(i * Math.PI / 256),
+		500 + radius * Math.sin(i * Math.PI / 256),
+	]);
+	return [...points[0], 'L', ...points.slice(1).flat(), ...points[0]];
+}
+
+await test('回弧仅用于草图，原样放置不重写，改径后能恢复最初的全部折线', async () => {
+	const s = fixture();
+	const source = denseCircle(600);
+	const row = s.put('outline', source);
+	const h = await openHost(s.api);
+	const d = await h.readOutline();
+	assert.equal(Object.keys(d.entities).length, 1);
+	const circle = Object.values(d.entities)[0];
+	assert.equal(circle.kind, 'circle');
+	assert.equal((await h.previewCheckpoint()).segments.length, 512);
+	const plan = await h.preview(d);
+	assert.equal(plan.artworkOnly, true);
+	await h.place(d, plan);
+	assert.equal(s.db.get('outline'), row);
+	assert.equal(s.db.size, 1);
+	circle.r += 2;
+	await h.place(d, await h.preview(d));
+	assert.equal(s.db.size, 1);
+	assert.equal(h.recoveryPreview().after.length, 512);
+	await h.restoreBaseline(d);
+	const restored = [...s.db.values()][0].path.filter(x => x !== 'L');
+	const original = source.filter(x => x !== 'L');
+	// PCB 输出以 mil 为单位保留五位小数，每个原始顶点都需匹配。
+	assert.deepEqual(restored, original.map(x => Number(x.toFixed(5))));
+});
+
+await test('两条近重合外框不会自动删边，修复时仅替换原框并保留独立挖槽', async () => {
+	const s = fixture();
+	s.put('a', denseCircle(600));
+	s.put('b', denseCircle(600.2));
+	const slot = s.put('slot', ['CIRCLE', 600, 500, 50], 'fill', 12);
+	const h = await openHost(s.api);
+	const d = await h.readOutline();
+	assert.match(d.pcbReadIssue, /疑似重复轮廓/);
+	assert.equal(Object.keys(d.entities).length, 2);
+	await assert.rejects(h.preview(d), e => e.contact?.kind === 'cross' && e.similarContours.length === 2);
+	assert.equal(s.db.size, 3);
+	erase(d, [Object.values(d.entities).find(e => e.source === 'b').id]);
+	const plan = await h.preview(d);
+	assert.equal(plan.replace.length, 2);
+	assert.match(plan.repair, /原图交点/);
+	await h.place(d, plan);
+	assert.equal(s.db.size, 2);
+	assert.equal(s.db.get('slot'), slot);
+	assert.equal(Object.keys((await h.readOutline()).entities).length, 1);
+});
+
+await test('读取和重新读取圆角板时补全轴向与相切，不加尺寸、移动图元或妨碍圆角重建', async () => {
+	const s = fixture();
+	s.put('round', ['R', 100, 500, 800, 480, 0, 28]);
+	const h = await openHost(s.api);
+	const d = await h.readOutline();
+	const positions = structuredClone(d.points);
+	assert.equal(solve(d).dof, 20);
+	assert.equal(inferPCBRelations(d, Object.keys(d.entities), native), 12);
+	assert.equal(d.constraints.filter(c => c.type === 'horizontal').length, 2);
+	assert.equal(d.constraints.filter(c => c.type === 'vertical').length, 2);
+	assert.equal(d.constraints.filter(c => c.type === 'tangent').length, 8);
+	assert.ok(d.constraints.every(c => !c.dimension && !c.internal));
+	assert.deepEqual(d.points, positions);
+	assert.equal(solve(d).dof, 8);
+	assert.deepEqual(solve(d).partiallyRedundant, []);
+	const fillets = featureCandidates(d).filter(f => f.kind === 'fillet');
+	assert.equal(fillets.length, 4);
+	const preview = previewFeatures(d, fillets.map(f => f.id), [], solve);
+	assert.equal(preview.health.dof, 4);
+	const again = replaceBoardGeometry(d, await h.readOutline());
+	assert.equal(inferPCBRelations(again, Object.keys(again.entities), native), 12);
+	assert.equal(inferPCBRelations(again, Object.keys(again.entities), native), 0);
+	assert.equal(again.constraints.length, 12);
+	assert.deepEqual(again.repairQueue ?? [], []);
+	assert.equal(solve(again).dof, 8);
+});
+
+await test('两条独立的共弦半圆保留各自的来源，只有一个同心约束且无冗余', async () => {
+	const s = fixture();
+	s.put('half-a', [100, 300, 'ARC', 180, 500, 300]);
+	s.put('half-b', [500, 300, 'ARC', 180, 100, 300]);
+	const d = await (await openHost(s.api)).readOutline();
+	const arcs = Object.values(d.entities);
+	assert.deepEqual(arcs.map(e => e.kind), ['arc', 'arc']);
+	assert.deepEqual(arcs.map(e => e.source).sort(), ['half-a', 'half-b']);
+	assert.equal(inferPCBRelations(d, Object.keys(d.entities), native), 1);
+	assert.equal(d.constraints[0].type, 'concentric');
+	const health = solve(d);
+	assert.equal(health.dof, 5);
+	assert.deepEqual(health.redundant, []);
+	assert.deepEqual(health.partiallyRedundant, []);
+});
+
+await test('推断不误吸斜线、反折或近心圆，求解失败时保留原始几何', () => {
+	const d = blank();
+	const ends = new Map();
+	const endpoint = (p) => {
+		const key = JSON.stringify(p);
+		if (!ends.has(key))
+			ends.set(key, point(d, p));
+		return ends.get(key);
+	};
+	decodeSource(d, [0, 0, 'L', 200, 0.01], endpoint);
+	decodeSource(d, [0, 20, 'L', 200, 20, 'ARC', -90, 150, 70], endpoint);
+	decodeSource(d, ['CIRCLE', 100, 100, 50], endpoint);
+	decodeSource(d, ['CIRCLE', 100, 100.01, 20], endpoint);
+	const original = structuredClone(d);
+	assert.equal(inferPCBRelations(d, Object.keys(d.entities), () => {
+		throw new Error('求解失败');
+	}), 0);
+	assert.deepEqual(d, original);
+	inferPCBRelations(d, Object.keys(d.entities), native);
+	assert.deepEqual(d.constraints.map(c => c.type), ['horizontal']);
+	for (const src of [
+		[1, 1, 'ARC', 180, 6, 1, 'ARC', -180, 1, 1],
+		[1, 1, 'ARC', 180, 6, 1, 'ARC', 180, 1, 1.01],
+		[1, 1, 'ARC', 180, 6, 1, 'ARC', 180, 1, 1, 'L', 1, 3],
+	]) {
+		const ids = decodeSource(d, src, endpoint);
+		assert.equal(d.entities[ids[0]].kind, 'arc');
+	}
+});
+
+await test('读取直槽和矩形时的推断不会阻止明确选择的槽孔或对称重建', async () => {
+	for (const [kind, path] of [
+		['slot', [0, 100, 'L', 300, 100, 'ARC', -180, 300, 0, 'L', 0, 0, 'ARC', -180, 0, 100]],
+		['symmetry', rectangle],
+	]) {
+		const s = fixture();
+		s.put('part', path);
+		const d = await (await openHost(s.api)).readOutline();
+		assert.ok(inferPCBRelations(d, Object.keys(d.entities), native) > 0);
+		const item = featureCandidates(d).find(c => c.kind === kind);
+		assert.ok(item);
+		const preview = previewFeatures(d, [item.id], [], solve);
+		assert.deepEqual(preview.health.redundant, []);
+		assert.deepEqual(preview.health.partiallyRedundant, []);
+	}
+});
 
 for (const kind of ['poly', 'fill']) {
 	await test(`4.1.128: use full ${kind} geometry, Y up, and ignore unrelated fills`, async () => {
@@ -547,7 +702,7 @@ await test('Reference layers use complete paths, actual layers and Y-up coordina
 	assert.deepEqual(await h.readLayers(keys), result);
 	const entities = Object.values(result.draft.entities);
 	const entries = id => entities.filter(e => e.source === id);
-	assert.deepEqual(new Set(entities.map(e => e.layer)), new Set(keys));
+	assert.deepEqual(new Set(entities.map(e => e.layer)), new Set([...keys, 'keepoutTop']));
 	assert.deepEqual(new Set(entities.map(e => e.source)), new Set(['top', 'bottom', 'line', 'arc', 'opening', 'slot', 'label', 'global', 'local', 'inner']));
 	assert.equal(entries('top').length, 4);
 	assert.equal(entries('top')[0].p[0], entries('top')[3].p[1]);
@@ -558,6 +713,7 @@ await test('Reference layers use complete paths, actual layers and Y-up coordina
 	assert.equal(result.draft.points[entries('bottom')[0].p[0]].y, -300 * 0.0254);
 	assert.ok(entries('inner')[0].singleLayerKeepout);
 	assert.equal(entries('inner')[0].pcbLayerId, 44);
+	assert.equal(entries('local')[0].layer, 'keepoutTop');
 	assert.deepEqual(entries('local')[0].ruleTypes, [7]);
 	assert.equal(entries('global')[0].singleLayerKeepout, false);
 	const [label] = entries('label');
@@ -602,6 +758,87 @@ await test('Reference reads skip managed duplicates and board cutouts, tolerate 
 	await assert.rejects(h.readLayers(keys), /切换/);
 });
 
+await test('已放置的草图清空后重新读取，同页缺失的图层可重新绑定，未勾选的图层也不会被清理', async () => {
+	const s = fixture();
+	const d = box();
+	for (const [index, layer] of ['silkTop', 'cutout', 'maskBottom'].entries()) {
+		d.drawLayer = layer;
+		drawEntity(d, 'circle', 0, [xy(5 + 6 * index, 6), xy(6 + 6 * index, 6)]);
+	}
+	const h = await openHost(s.api);
+	await h.place(d, await h.preview(d));
+	const original = structuredClone(s.db);
+	const keys = ['silkTop', 'cutout'];
+	for (const kind of ['Polyline', 'Fill'])
+		s.api[`pcb_Primitive${kind}`].modify = async () => assert.fail('未编辑图元不得修改');
+	assert.equal(Object.keys((await h.readLayers(keys)).draft.entities).length, 0);
+	const cleared = blank();
+	await h.save(cleared);
+	for (const session of [h, await openHost(s.api)]) {
+		const current = replaceBoardGeometry(cleared, await session.readOutline());
+		const { draft } = await session.readLayers(keys, 'main', keys);
+		assert.deepEqual(draft.pcbEdits?.map(e => e.key).sort(), ['cutout', 'silkTop']);
+		assert.ok(importPCBEdits(current, draft, keys, true));
+		const preview = await session.preview(current);
+		assert.equal(preview.updates?.length ?? 0, 0);
+		if (session !== h)
+			await session.place(current, preview);
+		assert.deepEqual(s.db, original);
+	}
+	// 撤销读取回到放置前的本地草图，原件必须继续按同一编号匹配。
+	const undo = await openHost(s.api);
+	await undo.place(d, await undo.preview(d));
+	assert.deepEqual(s.db, original);
+});
+
+await test('重新打开仅剩板框的草稿，读取受管文字并仅原位更新一次，原件保留 ID', async () => {
+	const { s, label, writes } = editableBoard();
+	const row = label('L');
+	const saved = {
+		version: 2,
+		documentUuid: 'board',
+		revision: 1,
+		sketch: box(),
+		cleanup: [],
+		owned: [{ id: 'L', kind: 'text', layer: 4, sheet: 'main', source: ['TEXT', -130, 80, 'L', 50, 90, true] }],
+	};
+	s.api.sys_Storage.getExtensionUserConfig = () => structuredClone(saved);
+	s.api.sys_Storage.setExtensionUserConfig = async (_, value) => {
+		Object.assign(saved, structuredClone(value));
+		return true;
+	};
+	const h = await openHost(s.api);
+	const keys = ['silkBottom'];
+	const { draft } = await h.readLayers(keys, 'main', keys);
+	assert.equal(draft.pcbEdits?.length, 1);
+	const d = blank();
+	importPCBEdits(d, draft, keys, true);
+	const id = Object.values(d.entities)[0].p[0];
+	d.points[id].x += 2.54;
+	await h.place(d, await h.preview(d));
+	await h.place(d, await h.preview(d));
+	assert.equal(writes.length, 1);
+	assert.equal(writes[0].id, 'L');
+	assert.equal(s.db.get('L'), row);
+	assert.equal(row.x, -30);
+	assert.equal(saved.owned[0].source[1], -30);
+
+	// 原位接管后列表漏项，仍能按编号读取最新坐标，不能用旧草稿伪造已删除的文字。
+	s.api.pcb_PrimitiveString.getAll = async () => [];
+	const reopened = await openHost(s.api);
+	const read = () => reopened.readLayers(keys, 'main', keys);
+	const latest = (await read()).draft;
+	assert.equal(latest.pcbEdits[0].original[1], -30);
+	row.locked = true;
+	const locked = await read();
+	assert.equal(locked.draft.pcbEdits?.length ?? 0, 0);
+	assert.equal(Object.values(locked.draft.entities)[0].text, 'L');
+	assert.match(locked.warnings.join(' '), /锁定/);
+	s.db.delete('L');
+	assert.deepEqual((await read()).draft.entities, {});
+	assert.equal(writes.length, 1);
+});
+
 // 每次调用 SDK 都会返回新快照，只有 modify(id, patch) 能修改原始图元。
 function editableBoard() {
 	const s = fixture();
@@ -641,6 +878,149 @@ function editableBoard() {
 	});
 	return { s, writes, label };
 }
+
+await test('新导入的原位图元不绑定同层旧草图、只读图元或其它图层', async () => {
+	const { s, writes } = editableBoard();
+	for (const [id, r, layer] of [['a', 30, 3], ['b', 40, 3], ['c', 50, 4]]) {
+		s.put(id, ['CIRCLE', 200, 100, r], 'Polyline', layer);
+	}
+	Object.assign(s.put('locked', ['CIRCLE', 200, 100, 60], 'Polyline', 3), { primitiveLock: true });
+	const keys = ['silkTop', 'silkBottom'];
+	const h = await openHost(s.api);
+	const { draft } = await h.readLayers(keys, 'main', keys);
+	const old = blank();
+	old.drawLayer = 'silkTop';
+	const [oldId] = drawEntity(old, 'circle', 0, [xy(5.08, 2.54), xy(6.08, 2.54)]);
+	const d = structuredClone(old);
+	importPCBEdits(d, draft, keys);
+	const ids = Object.keys(d.entities).filter(id => !old.entities[id]);
+	assert.equal(ids.length, 3);
+	assert.equal(inferPCBRelations(d, ids, native), 1);
+	assert.equal(d.constraints[0].type, 'concentric');
+	assert.deepEqual(d.constraints[0].refs.map(id => d.entities[id].source).sort(), ['a', 'b']);
+	assert.deepEqual(d.entities[oldId], old.entities[oldId]);
+	assert.deepEqual(writes, []);
+});
+
+await test('原位导入同向双半圆为真圆，按实际层关联同心，回写保留原路径、孔环、ID 与规则', async () => {
+	const { s, writes } = editableBoard();
+	const ring = [[200, 100, 'ARC', -180, 0, 100, 'ARC', -180, 200, 100], [140, 100, 'ARC', 180, 60, 100, 'ARC', 180, 140, 100]];
+	for (const layer of [12, 15, 16])
+		Object.assign(s.put(`ring-${layer}`, ring, 'Region', layer), { ruleType: [5, 7] });
+	s.put('mask', ['CIRCLE', 100, 100, 12], 'Fill', 5);
+	const h = await openHost(s.api);
+	const keys = ['maskTop', 'keepout'];
+	const { draft, warnings } = await h.readLayers(keys, 'main', keys);
+	assert.deepEqual(warnings, []);
+	const d = blank();
+	importPCBEdits(d, draft, keys);
+	assert.equal(Object.keys(d.entities).length, 7);
+	assert.ok(Object.values(d.entities).every(e => e.kind === 'circle'));
+	assert.equal(inferPCBRelations(d, Object.keys(d.entities), native), 3);
+	for (const c of d.constraints) {
+		assert.equal(c.type, 'concentric');
+		assert.equal(new Set(c.refs.map(id => d.entities[id].pcbLayerId)).size, 1);
+	}
+	assert.equal(solve(d).dof, 15);
+	const place = async () => h.place(d, await h.preview(d), d);
+	assert.equal((await place()).updated, 0);
+	assert.deepEqual(writes, []);
+	const edit = d.pcbEdits.find(e => e.id === 'ring-15');
+	for (const id of edit.members)
+		d.points[d.entities[id].p[0]].x += 2.54;
+	solve(d);
+	assert.equal((await place()).updated, 1);
+	assert.deepEqual(writes.map(w => w.id), ['ring-15']);
+	assert.deepEqual(s.db.get('ring-15').path, [[300, 100, 'ARC', -180, 100, 100, 'ARC', -180, 300, 100], [240, 100, 'ARC', 180, 160, 100, 'ARC', 180, 240, 100]]);
+	assert.deepEqual(s.db.get('ring-15').ruleType, [5, 7]);
+	assert.equal((await place()).updated, 0);
+});
+
+await test('顶层、底层、多层禁止区域按实际层创建，同图案重复放置不复制，跨草图读取保留层别', async () => {
+	const { s } = editableBoard();
+	const scopes = ['keepoutTop', 'keepoutBottom', 'keepout'];
+	let serial = 0;
+	s.api.pcb_PrimitiveRegion.create = async (layer, polygon, ruleType) => {
+		assert.deepEqual(ruleType, [2, 5, 6, 7, 8]);
+		return Object.assign(s.put(`区域-${++serial}`, polygon.getSource(), 'Region', layer), { ruleType });
+	};
+	s.api.pcb_PrimitiveRegion.delete = async id => s.db.delete(id);
+	const h = await openHost(s.api);
+	const d = blank();
+	for (const key of scopes) {
+		d.drawLayer = key;
+		drawEntity(d, 'circle', 0, [xy(8, 7), xy(9, 7)]);
+	}
+	for (let i = 0; i < 2; i++)
+		await h.place(d, await h.preview(d), d);
+	assert.deepEqual([...s.db.values()].map(row => row.layer), [1, 2, 12]);
+	assert.deepEqual(s.saved.owned.map(row => row.layer), [1, 2, 12]);
+	assert.equal(Object.keys((await h.readLayers(['keepout'])).draft.entities).length, 0);
+	const { draft, warnings } = await h.readLayers(['keepout'], 'other');
+	assert.deepEqual(warnings, []);
+	assert.deepEqual(Object.values(draft.entities).map(e => e.layer), scopes);
+	assert.equal(serial, 3);
+	// 用户将同一个草图圆从多层改到顶层，即使几何未变也需要替换。
+	const single = blank();
+	single.drawLayer = 'keepout';
+	drawEntity(single, 'circle', 0, [xy(8, 7), xy(9, 7)]);
+	await h.place(single, await h.preview(single), single);
+	assert.deepEqual([...s.db.values()].map(row => row.layer), [12]);
+	Object.values(single.entities)[0].layer = 'keepoutTop';
+	await h.place(single, await h.preview(single), single);
+	assert.deepEqual([...s.db.values()].map(row => row.layer), [1]);
+	assert.equal(serial, 4);
+});
+
+await test('原位禁止区域共用读取权限，旧草图重开后仍保留原始层号、图元编号与规则', async () => {
+	const { s, writes } = editableBoard();
+	const keys = ['keepout'];
+	const ids = [1, 2, 12, 15, 44];
+	const scopes = ['keepoutTop', 'keepoutBottom', 'keepout', 'keepout', 'keepout'];
+	for (const layer of ids)
+		Object.assign(s.put(`区域-${layer}`, rectangle, 'Region', layer), { ruleType: [5, 7] });
+	const h = await openHost(s.api);
+	const { draft, warnings } = await h.readLayers(keys, 'main', keys);
+	assert.deepEqual(warnings, []);
+	const d = blank();
+	assert.equal(importPCBEdits(d, draft, keys), true);
+	assert.equal(importPCBEdits(d, draft, keys), false);
+	assert.equal(importPCBEdits(d, draft, keys, true), true);
+	assert.deepEqual(d.pcbEdits.map(e => e.key), scopes);
+	for (const edit of d.pcbEdits) {
+		edit.key = 'keepout';
+		for (const id of edit.members)
+			d.entities[id].layer = 'keepout';
+	}
+	await h.save(d);
+	const reopened = await openHost(s.api);
+	const doc = reopened.sketch;
+	assert.deepEqual(doc.pcbEdits.map(e => e.key), scopes);
+	assert.deepEqual(doc.pcbEdits.map(e => e.layer), ids);
+	for (const edit of doc.pcbEdits) {
+		for (const id of edit.members) {
+			assert.equal(doc.entities[id].layer, edit.key);
+			assert.equal(doc.entities[id].pcbLayerId, edit.layer);
+		}
+	}
+	for (const p of Object.values(doc.points)) {
+		if (p !== doc.points.O)
+			p.x += 2.54;
+	}
+	reopened.setEditableLayers([]);
+	await assert.rejects(reopened.preview(doc), /未开启原位编辑/);
+	reopened.setEditableLayers(keys);
+	const plan = await reopened.preview(doc);
+	assert.deepEqual(plan.updates.map(r => r.layer), scopes);
+	assert.deepEqual(plan.updates.map(r => r.pcbLayerId), [undefined, undefined, undefined, 15, 44]);
+	assert.equal((await reopened.place(doc, plan, doc)).updated, ids.length);
+	assert.deepEqual(writes.map(w => w.id), ids.map(id => `区域-${id}`));
+	for (const row of s.db.values()) {
+		assert.equal(row.primitiveId, `区域-${row.layer}`);
+		assert.deepEqual(row.ruleType, [5, 7]);
+		assert.ok(Math.abs(row.path[0] - 200) < 1e-6);
+	}
+});
 
 await test('In-place edits retain native IDs, path types, text styling and single-layer rules through repeat placement and undo', async () => {
 	const { s, writes, label } = editableBoard();

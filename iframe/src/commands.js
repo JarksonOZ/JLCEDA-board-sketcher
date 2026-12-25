@@ -11,6 +11,7 @@ import {
 	dot,
 	edgeAt,
 	edgeParams,
+	edgeStyle,
 	entity,
 	entityPoints,
 	EPS,
@@ -22,20 +23,21 @@ import {
 	nearestPiece,
 	nearLine,
 	norm,
+	outputLayerKey,
 	perp,
 	point,
 	polar,
 	positive,
+	replaceEdgeMembers,
 	rule,
 	sub,
-	sweep,
 	TAU,
 	unit,
 	xy,
 } from './geometry.js';
 import { createRelation, ends, measure, radians } from './solver.js';
 import { clipBezier, homogeneous, project } from './spline.js';
-import { textFromFields } from './text-layout.js';
+import { mirrorTextPath, textFromFields } from './text-layout.js';
 
 import { applyTrimRanges, buildTrimIndex, chooseTrim } from './trim.js';
 
@@ -87,6 +89,21 @@ export function clicksRequired(tool, v) {
 		return v === 2 ? 2 : 3;
 	return 2;
 }
+// 鼠标与参数输入均从选中端点向外延续；重叠端点优先取实际捕捉到的边。
+export function tangentAtEndpoint(d, pos, source) {
+	const edges = Object.values(d.entities).filter(e => (!source || e.id === source)
+		&& ['line', 'arc'].includes(e.kind) && e.p.slice(-2).some(id => dist(d.points[id], pos) < 0.00003));
+	const hit = edges.find(e => e.p.slice(-2).includes(pos.ref)) || edges[0];
+	if (!hit)
+		throw new Error('先拾取已有直线或圆弧的端点');
+	const [a, b] = hit.p.slice(-2);
+	const end = dist(pos, d.points[b]) < dist(pos, d.points[a]);
+	const ref = end ? b : a;
+	const vector = hit.kind === 'line'
+		? unit(sub(d.points[ref], d.points[end ? a : b]))
+		: mul(unit(perp(sub(d.points[ref], d.points[hit.p[0]]))), (hit.cw ? -1 : 1) * (end ? 1 : -1));
+	return { entity: hit.id, vector, ref };
+}
 export function drawEntity(d, k, v, picks, opts = {}) {
 	const [a, b, c, t, z] = picks;
 	const ids = [];
@@ -95,26 +112,41 @@ export function drawEntity(d, k, v, picks, opts = {}) {
 		ids.push(id);
 		return id;
 	};
-	const P = (p) => {
+	const P = (p, skipAxis) => {
 		const id = point(d, p);
 		if (opts.infer === false)
 			return id;
-		if (p.ref && d.points[p.ref])
+		// 连续线的起点可能带有上一段终点的捕捉信息，重合已经包含这些限制。
+		if (p.ref && d.points[p.ref]) {
 			rule(d, 'coincident', [id, p.ref], { inferred: true });
-		else if (p.mid)
+			return id;
+		}
+		if (p.mid && d.entities[p.mid]?.kind === 'line')
 			rule(d, 'midpoint', [id, p.mid], { inferred: true });
-		else if (p.intersection)
+		else if (p.intersection?.every(key => d.entities[key]))
 			rule(d, 'intersection', [id, ...p.intersection], { inferred: true });
 		else if (p.on && d.entities[p.on])
 			rule(d, 'coincident', [id, p.on], { inferred: true });
-		if (p.quadrant && p.on)
+		if (p.quadrant && p.quadrant !== skipAxis && d.entities[p.on])
 			rule(d, p.quadrant, [id, d.entities[p.on].p[0]], { inferred: true });
 		for (const { axis, anchor } of p.guides ?? []) {
+			if (axis === skipAxis)
+				continue;
 			if (anchor.ref && d.points[anchor.ref])
 				rule(d, axis, [id, anchor.ref], { inferred: true });
 			else if (anchor.mid && d.entities[anchor.mid]?.kind === 'line')
 				rule(d, axis, [id, anchor.mid], { inferred: true, alignMidpoint: true });
 		}
+		return id;
+	};
+	// 圆心捕捉只建立一条同心关系，与圆心点重合等效，不能同时添加。
+	// 三点圆、直径圆的计算圆心没有捕捉引用，坐标相同也不自动关联。
+	const round = (type, center, ends, extra) => {
+		const target = opts.infer !== false && center.ref && (!center.snapType || center.snapType === 'center')
+			&& Object.values(d.entities).find(e => (e.kind === 'circle' || e.kind === 'arc') && e.p[0] === center.ref);
+		const id = build(type, [target ? point(d, center) : P(center), ...ends.map(p => P(p))], extra);
+		if (target)
+			rule(d, 'concentric', [target.id, id], { inferred: true });
 		return id;
 	};
 	const line = (a, b) => build('line', [a, b]);
@@ -131,19 +163,27 @@ export function drawEntity(d, k, v, picks, opts = {}) {
 	}
 	if (k === 'line' || k === 'construction') {
 		const middle = v === 2;
-		const pa = P(middle ? sub(mul(a, 2), b) : a);
-		const pb = P(b);
+		const start = middle ? sub(mul(a, 2), b) : a;
+		const axis = Math.abs(b.y - start.y) < EPS ? 'horizontal' : Math.abs(b.x - start.x) < EPS ? 'vertical' : null;
+		// 端点或中点已对齐同一基准时，保留整条线的水平/竖直关系，
+		// 避免再给另一个点重复添加同方向的延长线或象限对齐。
+		const anchor = (p) => {
+			const guide = p.guides?.find(g => g.axis === axis)?.anchor;
+			return p.ref || p.mid || guide?.ref || guide?.mid || (p.quadrant === axis && d.entities[p.on]?.p[0]);
+		};
+		const firstAnchor = opts.infer && axis && anchor(a);
+		const skip = firstAnchor && firstAnchor === anchor(b) && (b.ref || b.mid ? a : b);
+		const pa = P(start, skip === start ? axis : undefined);
+		const pb = P(b, skip === b ? axis : undefined);
 		const id = line(pa, pb);
 		if (middle) {
-			const center = P(a);
+			const center = P(a, skip === a ? axis : undefined);
 			rule(d, 'midpoint', [center, id], { inferred: true });
 			build('point', [center], { construction: true });
 		}
-		if (opts.infer && Math.abs(d.points[pb].y - d.points[pa].y) < EPS)
-			rule(d, 'horizontal', [id], { inferred: true });
-		else if (opts.infer && Math.abs(d.points[pb].x - d.points[pa].x) < EPS)
-			rule(d, 'vertical', [id], { inferred: true });
-		if (opts.infer && b.tangent)
+		if (opts.infer && axis)
+			rule(d, axis, [id], { inferred: true });
+		if (opts.infer && d.entities[b.tangent])
 			createRelation(d, 'tangent', [id, b.tangent]);
 		return ids;
 	}
@@ -172,7 +212,7 @@ export function drawEntity(d, k, v, picks, opts = {}) {
 				add(sub(a, axis), height),
 			];
 		}
-		const pts = corners.map(P);
+		const pts = corners.map(p => P(p));
 		const edges = pts.map((p, i) => line(p, pts[(i + 1) % 4]));
 		if (v < 2) {
 			edges.forEach((id, i) => rule(d, i % 2 ? 'vertical' : 'horizontal', [id], { inferred: true }));
@@ -202,12 +242,8 @@ export function drawEntity(d, k, v, picks, opts = {}) {
 		return ids;
 	}
 	if (k === 'circle') {
-		if (!v) {
-			build('circle', [P(a)], { r: dist(a, b) });
-			return ids;
-		}
-		const center = v === 1 ? circle3(a, b, c) : mul(add(a, b), 0.5);
-		build('circle', [P(center)], { r: dist(center, a) });
+		const center = !v ? a : v === 1 ? circle3(a, b, c) : mul(add(a, b), 0.5);
+		round('circle', center, [], { r: dist(center, v ? a : b) });
 		return ids;
 	}
 	if (k === 'arc') {
@@ -230,27 +266,20 @@ export function drawEntity(d, k, v, picks, opts = {}) {
 			cw = cross(sub(b, a), sub(c, b)) < 0;
 		}
 		else {
-			source
-				= opts.tangentTo
-					|| Object.values(d.entities).find(
-						e => ['line', 'arc'].includes(e.kind) && e.p.some(id => dist(d.points[id], a) < 1e-5),
-					)?.id;
-			if (!source)
-				throw new Error('请从已有直线或圆弧端点开始切线弧');
-			const e = d.entities[source];
-			const ps = e.p.map(i => d.points[i]);
-			const tangent = e.kind === 'line' ? unit(sub(ps[1], ps[0])) : unit(perp(sub(a, ps[0])));
-			const n = perp(tangent);
-			const ab = sub(b, a);
+			const tied = tangentAtEndpoint(d, a, opts.tangentTo);
+			source = tied.entity;
+			start = { ...d.points[tied.ref], ref: tied.ref };
+			const n = perp(tied.vector);
+			const ab = sub(b, start);
 			const den = 2 * dot(ab, n);
 			if (Math.abs(den) < EPS)
 				throw new Error('终点位于切线上，无法定义圆弧');
-			center = add(a, mul(n, dot(ab, ab) / den));
-			start = a;
+			center = add(start, mul(n, dot(ab, ab) / den));
 			end = b;
-			cw = sweep(a, b, center) > Math.PI;
+			// 终点在起始切线后方时须取优弧，取短弧会使接头反向折返。
+			cw = den < 0;
 		}
-		const id = build('arc', [P(center), P(start), P(end)], { cw });
+		const id = round('arc', center, [start, end], { cw });
 		if (source)
 			createRelation(d, 'tangent', [source, id]);
 		return ids;
@@ -259,7 +288,10 @@ export function drawEntity(d, k, v, picks, opts = {}) {
 		if (v < 2) {
 			const left = v ? sub(mul(a, 2), b) : a;
 			const r = Math.abs(cross(unit(sub(b, left)), sub(c, b)));
-			build('slot', [P(left), P(b)], { r });
+			const pair = [P(left), P(b)];
+			build('slot', pair, { r });
+			if (v === 1 && opts.infer !== false && d.points[a.ref])
+				rule(d, 'centerPair', [a.ref, ...pair], { inferred: true });
 		}
 		else {
 			const center = v === 2 ? circle3(a, b, c) : a;
@@ -323,7 +355,7 @@ export function drawEntity(d, k, v, picks, opts = {}) {
 			if (opts.splineRational)
 				data.weights = picks.map((_, i) => splineWeight(opts[`splineWeight-${i}`] ?? 1));
 		}
-		build('spline', picks.map(P), data);
+		build('spline', picks.map(p => P(p)), data);
 		return ids;
 	}
 	throw new Error('未知绘图命令');
@@ -447,7 +479,8 @@ export function transform(
 	const map = new Map();
 	const emap = new Map();
 	for (const p of points) {
-		if (p === 'O')
+		// 原点本身不可移动，它关于偏置镜像轴的像却是独立的草图点。
+		if (p === 'O' && !(duplicate && reflect))
 			continue;
 		const loc = fn(d.points[p]);
 		if (duplicate)
@@ -463,11 +496,18 @@ export function transform(
 			delete extra.mirrorPeer;
 		extra.layer = e.layer || 'board';
 		if (e.kind === 'text') {
-			const origin = xy(0, 0);
-			extra.rotation = dir(sub(fn(polar((e.rotation || 0) * Math.PI / 180, 1)), fn(origin))) * 180 / Math.PI;
+			const direction = angle => sub(fn(polar(angle, 1)), fn(xy(0, 0)));
+			const baseline = direction((e.rotation || 0) * Math.PI / 180);
+			// 字形的局部 X 已由 flipped 翻转，还原基线方向后再计算旋转角。
+			extra.rotation = dir(reflect ? mul(baseline, -1) : baseline) * 180 / Math.PI;
 			extra.height *= Math.abs(scale);
-			if (reflect)
+			if (reflect) {
 				extra.flipped = !extra.flipped;
+				if (e.textStyle?.path?.length) {
+					extra.rotation = -(e.rotation || 0);
+					mirrorTextPath(d, extra.textStyle, direction);
+				}
+			}
 		}
 		if (extra.r !== undefined)
 			extra.r *= Math.abs(scale);
@@ -476,7 +516,7 @@ export function transform(
 				.map(([i, k]) => [i, k * (reflect ? -1 : 1) / Math.abs(scale)]));
 		}
 		if (reflect) {
-			if ('cw' in extra)
+			if (e.kind === 'arc' || e.kind === 'arcslot')
 				extra.cw = !extra.cw;
 			if (e.kind === 'parabola')
 				[extra.domainStart, extra.domainEnd] = [-extra.domainEnd, -extra.domainStart];
@@ -503,6 +543,12 @@ export function transform(
 		else {
 			Object.assign(e, extra);
 		}
+	}
+	// 全部副本建立后再重连路径，文字可先于路径被选中。
+	for (const id of emap.values()) {
+		const style = d.entities[id].textStyle;
+		if (style?.path?.length)
+			style.path = style.path.map(key => emap.get(key) ?? key);
 	}
 	const all = new Set([...ids, ...points]);
 	if (!duplicate && preserve) {
@@ -574,6 +620,10 @@ export function mirror(d, ids, axis, dynamic = false) {
 	});
 	if (!seeds.length && dynamic)
 		return [];
+	for (const id of seeds) {
+		if (d.entities[id]?.textStyle?.path?.some(key => key !== axis && !seeds.includes(key)))
+			throw new Error('请同时选择文字和它的路径');
+	}
 	const result = transform(
 		d,
 		seeds,
@@ -609,8 +659,8 @@ function sliceEntity(d, id, from, to) {
 	const pa = endpoint(a, from);
 	const pb = endpoint(b, to);
 	if (edge.k === 'L')
-		return entity(d, 'line', [pa, pb], { layer: e.layer || 'board', construction: e.construction });
-	return entity(d, 'arc', [e.p[0], pa, pb], { layer: e.layer || 'board', construction: e.construction, cw: edge.sw < 0 });
+		return entity(d, 'line', [pa, pb], edgeStyle(e));
+	return entity(d, 'arc', [e.p[0], pa, pb], { ...edgeStyle(e), cw: edge.sw < 0 });
 }
 const splittableCurves = ['spline', 'conic', 'ellipse', 'ellipseArc', 'parabola', 'equation'];
 function sliceCurve(d, e, start, end) {
@@ -648,6 +698,19 @@ function sampleParameter(piece, point, index, count) {
 	const end = piece.u1 ?? (index + 1) / count;
 	return start + (end - start) * local;
 }
+// 仅传递已有的方向关系，未约束的水平线不应在等分后被自动锁定。
+function transferAxis(d, sources, ids) {
+	const axes = d.constraints.filter(c => !c.reference && !c.dangling && c.refs.length === 1
+		&& sources.includes(c.refs[0]) && ['horizontal', 'vertical'].includes(c.type));
+	if (!axes.length)
+		return;
+	const [first, ...rest] = axes;
+	first.refs = [ids[0]];
+	if (rest.length)
+		d.constraints = d.constraints.filter(c => !rest.includes(c));
+	for (const id of ids.slice(1))
+		d.constraints.push({ ...first, id: `c${++d.seq}`, refs: [id] });
+}
 export function cut(d, id, pos, mode, bounds = [], firstPick = null, options = {}) {
 	if (mode !== 'split') {
 		const index = buildTrimIndex(d, options.protectConstruction ?? true);
@@ -663,6 +726,7 @@ export function cut(d, id, pos, mode, bounds = [], firstPick = null, options = {
 		if (t < EPS || t > 1 - EPS)
 			throw new Error('请选择曲线内部的分割点');
 		const parts = [sliceCurve(d, e, 0, t), sliceCurve(d, e, t, 1)];
+		replaceEdgeMembers(d, [id], parts);
 		erase(d, [id]);
 		return parts;
 	}
@@ -691,6 +755,9 @@ export function cut(d, id, pos, mode, bounds = [], firstPick = null, options = {
 	b.p[idx] = a.p[idx + 1];
 	if (circle)
 		b.p[idx + 1] = a.p[idx];
+	replaceEdgeMembers(d, [id], out);
+	if (e.kind === 'line')
+		transferAxis(d, [id], out);
 	erase(d, [id]);
 	prune(d);
 	return out;
@@ -699,8 +766,12 @@ export function merge(d, ids) {
 	if (ids.length !== 2)
 		throw new Error('请选择两段相连的直线或同圆弧');
 	const [a, b] = ids.map(id => d.entities[id]);
-	if (!a || !b || a.kind !== b.kind || !['line', 'arc'].includes(a.kind) || a.construction !== b.construction || (a.layer || 'board') !== (b.layer || 'board'))
+	if (!a || !b || a.kind !== b.kind || !['line', 'arc'].includes(a.kind) || a.construction !== b.construction || outputLayerKey(a) !== outputLayerKey(b))
 		throw new Error('所选实体无法合并');
+	if (d.pcbEdits?.some(edit => edit.members.includes(a.id) !== edit.members.includes(b.id)))
+		throw new Error('不能合并不同原位图元的边');
+	if (d.patterns.some(k => k.seeds.includes(a.id) !== k.seeds.includes(b.id)))
+		throw new Error('不能合并属于不同阵列或偏移的边');
 	const arc = a.kind === 'arc';
 	const start = arc ? 1 : 0;
 	const px = a.p.slice(start);
@@ -718,7 +789,7 @@ export function merge(d, ids) {
 		const v = unit(sub(d.points[last], d.points[px[i]]));
 		if (dot(u, v) > -1 + 1e-8)
 			throw new Error('两段直线需要共线并首尾相接');
-		newId = entity(d, 'line', [first, last], { layer: a.layer || 'board', construction: a.construction });
+		newId = entity(d, 'line', [first, last], edgeStyle(a));
 	}
 	else {
 		if (!close(a.p[0], b.p[0]) || (i === 1 ? a.cw : !a.cw) !== (j === 0 ? b.cw : !b.cw))
@@ -726,11 +797,13 @@ export function merge(d, ids) {
 		newId = close(first, last)
 			? entity(d, 'circle', [a.p[0]], {
 					r: dist(d.points[first], d.points[a.p[0]]),
-					layer: a.layer || 'board',
-					construction: a.construction,
+					...edgeStyle(a),
 				})
-			: entity(d, 'arc', [a.p[0], first, last], { cw: i === 1 ? a.cw : !a.cw, layer: a.layer || 'board', construction: a.construction });
+			: entity(d, 'arc', [a.p[0], first, last], { cw: i === 1 ? a.cw : !a.cw, ...edgeStyle(a) });
 	}
+	replaceEdgeMembers(d, ids, [newId]);
+	if (!arc)
+		transferAxis(d, ids, [newId]);
 	erase(d, ids);
 	return newId;
 }
@@ -785,7 +858,7 @@ export function segmentGeometry(d, ids, count, pointsOnly) {
 			}
 			return { p: edgeAt(curves.at(-1), 1), index: curves.length - 1 };
 		};
-		const props = { layer: e.layer || 'board', construction: e.construction };
+		const props = edgeStyle(e);
 		if (pointsOnly) {
 			const closed = dist(at(0).p, at(count).p) < EPS;
 			for (let i = closed ? 0 : 1; i < count; i++)
@@ -801,6 +874,7 @@ export function segmentGeometry(d, ids, count, pointsOnly) {
 			knots.push(1);
 			for (let i = 0; i < count; i++)
 				created.push(sliceCurve(d, e, knots[i], knots[i + 1]));
+			replaceEdgeMembers(d, [id], created.slice(-count));
 			continue;
 		}
 		if (!['line', 'arc', 'circle'].includes(e.kind))
@@ -820,6 +894,9 @@ export function segmentGeometry(d, ids, count, pointsOnly) {
 		}
 		for (const id of segments.slice(1))
 			rule(d, e.kind === 'line' ? 'equal' : 'equalArcLength', [segments[0], id]);
+		replaceEdgeMembers(d, [id], segments);
+		if (e.kind === 'line')
+			transferAxis(d, [id], segments);
 		created.push(...segments);
 	}
 	if (!pointsOnly)
@@ -900,8 +977,7 @@ function curvedFillet(d, entities, radius) {
 	});
 	const id = entity(d, 'arc', [point(d, c), ...endsOnFillet], {
 		cw: cross(sub(d.points[endsOnFillet[0]], c), sub(d.points[endsOnFillet[1]], c)) < 0,
-		construction: entities[0].construction,
-		layer: entities[0].layer || 'board',
+		...edgeStyle(entities[0]),
 	});
 	for (const e of entities)
 		createRelation(d, 'tangent', [e.id, id]);
@@ -913,7 +989,12 @@ export function corner(d, ids, mode, first, second, variant = 0) {
 	if (!pairs.length)
 		throw new Error(ids.length ? '请选择两条边，或选择它们共享的角点' : '请先选择要倒角的边');
 	return pairs
-		.map(([a, b]) => cornerPair(d, a, b, mode, first, second, variant))
+		.map(([a, b]) => {
+			const id = cornerPair(d, a, b, mode, first, second, variant);
+			if (id)
+				replaceEdgeMembers(d, [a, b], [id], true);
+			return id;
+		})
 		.filter(id => id !== undefined);
 }
 function cornerPoints(d, e) {
@@ -980,7 +1061,7 @@ function cornerPair(d, firstId, secondId, mode, first, second, variant) {
 	const [x, y] = [d.entities[firstId], d.entities[secondId]];
 	if (!x || !y)
 		throw new Error('请选择两条边');
-	if (x && y && (x.layer || 'board') !== (y.layer || 'board'))
+	if (outputLayerKey(x) !== outputLayerKey(y))
 		throw new Error('请在同一 PCB 输出层上选择两条边');
 	if (mode === 'fillet' && [x, y].some(e => e.kind !== 'line'))
 		return curvedFillet(d, [x, y], first);
@@ -1018,13 +1099,28 @@ function cornerPair(d, firstId, secondId, mode, first, second, variant) {
 		throw new Error('圆角或倒角超出所选边');
 	const p1 = add(q, mul(u, s));
 	const p2 = add(q, mul(v, t));
+	const start = x.p[ix];
+	const end = y.p[iy];
 	updateEnd(d, x, ix, p1);
 	updateEnd(d, y, iy, p2);
+	// 切角后，原顶点的定位基准仍在两条延长线的交点，不能把新切点拉回原处。
+	if (dist(ix ? a.b : a.a, q) < 0.00003 && dist(iy ? b.b : b.a, q) < 0.00003) {
+		const moved = new Set([start, end].filter(id => id === x.p[ix] || id === y.p[iy]));
+		d.constraints = d.constraints.filter((c) => {
+			if (c.type !== 'coincident' || !c.inferred || c.dangling || !c.refs.every(id => d.points[id]))
+				return true;
+			const anchors = c.refs.filter(id => !moved.has(id));
+			if (anchors.length === 1) {
+				c.type = 'intersection';
+				c.refs = [anchors[0], x.id, y.id];
+			}
+			return anchors.length > 0;
+		});
+	}
 	if (mode === 'fillet') {
 		const center = add(q, mul(unit(add(u, v)), first / Math.sin(phi / 2)));
 		const id = entity(d, 'arc', [point(d, center), x.p[ix], y.p[iy]], {
-			layer: x.layer || 'board',
-			construction: x.construction,
+			...edgeStyle(x),
 			cw: cross(sub(p1, center), sub(p2, center)) < 0,
 		});
 		createRelation(d, 'tangent', [x.id, id]);
@@ -1032,5 +1128,5 @@ function cornerPair(d, firstId, secondId, mode, first, second, variant) {
 		rule(d, 'radius', [id], { dimension: true, value: first, internal: true });
 		return id;
 	}
-	return entity(d, 'line', [x.p[ix], y.p[iy]], { layer: x.layer || 'board', construction: x.construction });
+	return entity(d, 'line', [x.p[ix], y.p[iy]], edgeStyle(x));
 }

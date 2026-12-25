@@ -51,14 +51,19 @@
 #prefs .pref-segment{display:flex;gap:3px;padding:2px;border:1px solid var(--line);border-radius:5px}
 #prefs .pref-segment button{height:26px;min-width:71px}
 #prefs .pref-segment .ico{width:15px;height:15px}
+#prefs .pref-color-groups{margin:10px 0 7px;flex-wrap:wrap}
+#prefs #readPcbColors{border-color:var(--line);height:29px}
+#prefs #pcbColorStatus{margin-left:auto}
+#prefs #pcbColorStatus:empty{display:none}
 #prefs .pref-sample{display:block;width:100%;margin-top:14px;border-radius:5px;border:1px solid var(--line);background-color:var(--paper);background-image:linear-gradient(var(--major) 1px,transparent 1px),linear-gradient(90deg,var(--major) 1px,transparent 1px),linear-gradient(var(--fine) .5px,transparent .5px),linear-gradient(90deg,var(--fine) .5px,transparent .5px);background-size:56px 56px,56px 56px,11.2px 11.2px,11.2px 11.2px}
 #prefs .pref-swatches{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:4px 7px}
+#prefs .pref-swatches.pref-layer-swatches{grid-template-columns:repeat(3,minmax(0,1fr))}
 #prefs .pref-swatches button{height:31px;justify-content:flex-start;gap:9px}
 #prefs .pref-swatches i{width:23px;height:17px;flex:none;border:1px solid #7b87964d;border-radius:3px}
 #prefs .pref-picker,#prefs .pref-rgb{display:flex;align-items:center;gap:9px;flex-wrap:wrap}
 #prefs .pref-picker{margin-top:13px}
 #prefs .pref-picker b{min-width:46px}
-#prefs .pref-swatches .pref-check{grid-column:2/-1;padding-left:8px}
+#prefs .pref-swatches .pref-check{grid-column:1/-1;padding-left:8px}
 #prefs .pref-sample{cursor:var(--cursor-tool,crosshair)}
 #prefs .pref-picker #wheel{width:34px;padding:2px;cursor:pointer}
 #prefs .pref-rgb{margin-left:auto;color:var(--muted)}
@@ -75,6 +80,8 @@
 #readLayerList .pref-layer{display:grid;align-items:center;grid-template-columns:minmax(0,1fr) 94px;gap:8px}
 #prefs #readLayerList .pref-check{min-height:25px;gap:7px}
 #readLayerList i{width:9px;height:9px;border-radius:2px;outline:1px solid #80808055}
+#readLayerList .pref-keepouts{display:flex;gap:1px}
+#readLayerList .pref-keepouts i{width:5px;border-radius:1px}
 #prefs #readLayerList select{height:25px;font-size:12px}
 #prefs #readLayerList select:disabled{background:none;color:var(--muted);border-color:transparent;cursor:default;opacity:.78}
 #prefs .pref-guide{margin-top:12px}
@@ -140,8 +147,11 @@
 	#prefs .pref-rgb{margin-left:0}
 	#prefs .pref-catalog{height:200px}
 }
+@media(max-width:475px){
+	#prefs .pref-swatches.pref-layer-swatches{grid-template-columns:repeat(2,minmax(0,1fr))}
+	#prefs #pcbColorStatus{order:1;width:100%;text-align:right}
+}
 @media(max-width:365px){
-	#prefs .pref-swatches .pref-check{grid-column:1/-1}
 	#prefs .pref-swatches{grid-template-columns:repeat(2,minmax(0,1fr))}
 	#prefs .pref-segment button{min-width:60px}
 }

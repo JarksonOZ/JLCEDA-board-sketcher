@@ -20,7 +20,10 @@ const parameters = {
 	fillet: { edgeIds: `同一外框上 2 至 ${automationLimits.maxVertices} 条不重复的已有直线 ID，在相邻边之间倒圆角`, radius: '圆角半径', preserve },
 	setDimension: { dimensionId: 'getSketch 中 editable 为 true 的尺寸 ID，每批只能修改一次', value: '长度用 mm，角度用度。除方向角外须为正，夹角不超过 180°，conicRho 小于 1', preserve },
 	rebuildFeatures: { featureIds: 'getSketch.featureCandidates 中 1 至 64 个不重复 ID，仅批首一次。可随后 setFeature，不能混入其他操作' },
-	setFeature: { featureId: 'getSketch.features 的 ID 或同批重建前的候选 ID，每个特征每批一次', values: '仅传 params 中需要改变的数值。长度 mm，角度 deg，直槽 length 为含端帽总长，原位绑定阵列不改孔数' },
+	setFeature: {
+		featureId: 'getSketch.features 的 ID 或同批重建前的候选 ID，每个特征每批一次',
+		values: '仅传 params 中需要改变的数值。长度 mm，角度 deg。直槽 width 为槽宽，length 为含端帽总长。slotCircular 的 cx、cy 为阵列中心，pitchDiameter 为节圆直径，angle 为起始角，slotAngle 为槽轴相对径向的偏角。slotLinear 的 cx、cy 为首槽中心，pitch 为中心距，angle 为排列方向，slotAngle 为槽轴相对 +X 的角度。普通直槽阵列 count 为 2 至 1000 的整数。原位绑定的孔槽阵列不可改数量。',
+	},
 };
 
 export function operationParameters(access, operations) {

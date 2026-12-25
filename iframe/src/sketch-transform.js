@@ -210,6 +210,8 @@ export function transformSketch(d, ids, { op, center, angle, factor, copies = 0,
 				// 由路径本身确定新的切线方向。
 				if (e.textStyle.path?.length)
 					e.rotation -= turn * 180 / Math.PI;
+				if (turn && d.entities[e.textStyle.path?.[0]]?.kind === 'circle')
+					e.textStyle.pathStartAngle = (e.textStyle.pathStartAngle || 0) + turn;
 				for (const key of ['lineWidth', 'advance', 'baseline', 'expansion']) {
 					if (e.textStyle[key] != null)
 						e.textStyle[key] *= scale;

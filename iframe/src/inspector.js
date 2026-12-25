@@ -3,8 +3,9 @@ import { dimensionInputValue, dimensionUnit, dimText, radialStyles } from './can
 import { clicksRequired, drawingTools, variants } from './commands.js';
 import { geometryParameters, parameterDisplay, readParameter } from './geometry-parameters.js';
 import { dist, format } from './geometry.js';
+import { layerRole } from './layer-colors.js';
 import { numericDrawingFields, numericFamilies, numericFieldKey, numericFieldValue } from './numeric-drawing.js';
-import { layers, textLayer } from './pcb-layers.js';
+import { layerLabel, layers, textLayer } from './pcb-layers.js';
 import { fixedSketchDecimal } from './precision.js';
 import { sheetId, sheetName, sheets } from './sheets.js';
 import {
@@ -27,12 +28,17 @@ const collapsedSections = new Set(['自动几何关系', '尺寸基准与位置'
 function sectionKey(title) {
 	return String(title).replace(/\s*·\s*\d+$/, '');
 }
-function section(title, body) {
+function swatch(key) {
+	const role = Object.hasOwn(layers, key) ? layerRole(key) : 'muted';
+	return `<i class="layer-swatch" aria-hidden="true" style="background-color:var(--${role})"></i>`;
+}
+function section(title, body, layer) {
 	// 采用 SOLIDWORKS 属性管理器式分区，每一组都可通过标题栏折叠。
 	// 选区改变触发面板重建时，保留各组的折叠状态。
 	const key = sectionKey(title);
 	const open = collapsedSections.has(key) ? '' : ' open';
-	return `<details class="section" data-section="${esc(key)}"${open}><summary>${title}</summary><div class="section-body">${body}</div></details>`;
+	const caption = layer ? `<span>${swatch(layer)}${title}</span>` : title;
+	return `<details class="section" data-section="${esc(key)}"${open}><summary>${caption}</summary><div class="section-body">${body}</div></details>`;
 }
 export function setSectionOpen(key, open) {
 	if (open)
@@ -52,9 +58,7 @@ function field(k, title, val, unit = '') {
 	return `<label class="field"><span>${esc(label)}</span><span class="inspector-value${plain ? '' : ' mono'}"><input data-field="${esc(k)}" value="${esc(val)}" autocomplete="off" spellcheck="false">${suffix ? `<small class="field-unit">${esc(suffix)}</small>` : ''}</span></label>`;
 }
 function choice(k, title, options, val) {
-	const layersIcon = k === 'entityLayer'
-		? '<svg class="ico layer-symbol" aria-hidden="true" viewBox="0 0 24 24"><path d="m2 8 10-5 10 5-10 5zM2 12l10 5 10-5M2 16l10 5 10-5"/></svg>'
-		: '';
+	const layersIcon = k === 'entityLayer' ? swatch(val) : '';
 	return `<label class="field"><span>${title}</span>${layersIcon}<select data-field="${k}">${options.map(([id, name]) => `<option value="${esc(id)}" ${String(id) === String(val) ? 'selected' : ''}>${esc(name)}</option>`).join('')}</select></label>`;
 }
 function check(k, title, v) {
@@ -173,8 +177,9 @@ const pointRoles = {
 	circle: ['圆心'],
 	arcslot: ['圆心', '起点', '终点'],
 	line: ['起点', '终点'],
+	text: ['锚点'],
 };
-function refName(d, id) {
+export function refName(d, id) {
 	if (id !== 'O' && d.points[id]) {
 		const owner = Object.values(d.entities).find(e => pointRoles[e.kind] && e.p.includes(id));
 		if (owner)
@@ -191,7 +196,14 @@ function mobilityPanel(w) {
 	const e = d.entities[sel[0]];
 	const summary = mobility ? (mobility.dof ? `所选 · ${mobility.dof} 自由度` : '所选 · 完全定义') : '草图自由度';
 	let body = '';
-	if (motionOpen && mobility) {
+	if (motionOpen && mobility?.items) {
+		body = `<div class="section-text" title="共用的运动在选区内只计一次">整张草图 · ${w.health.dof} 自由度</div>`;
+		for (const [id, dof] of mobility.items) {
+			const state = dof ? `${dof} 自由度` : '完全定义';
+			body += `<button class="motion-target" data-act="pick-${esc(id)}">${glyph(d.entities[id]?.kind || 'point')}${esc(refName(d, id))}<small>${state}</small></button>`;
+		}
+	}
+	else if (motionOpen && mobility) {
 		const rows = mobility.points.map(({ id, dof, direction }, i) => {
 			const role = pointRoles[e?.kind]?.[i] || name(d, id);
 			const state = !dof
@@ -215,7 +227,7 @@ function mobilityPanel(w) {
 	}
 	if (!mobility && !motionOpen)
 		return '';
-	return `<div class="mobility"><button type="button" class="motion-head" data-act="motion" aria-expanded="${!!motionOpen}">${summary}<small>${motionOpen ? '收起' : '查看可动方向'}</small></button>${body}</div>`;
+	return `<div class="mobility"><button type="button" class="motion-head" data-act="motion" aria-expanded="${!!motionOpen}">${summary}<small>${motionOpen ? '收起' : mobility?.items ? '查看明细' : '查看可动方向'}</small></button>${body}</div>`;
 }
 const relationTools = ['relations', 'hv', ...Object.keys(relationNames)];
 const fieldLengths = new Set(['x', 'y', 'cx', 'cy', 'pitch', 'pitch2', 'length', 'second', 'dx', 'dy']);
@@ -324,16 +336,17 @@ function entityTree(d, selected) {
 	const entities = Object.values(d.entities);
 	const groups = new Map();
 	for (const e of entities) {
-		const layer = e.construction ? '构造几何' : layers[e.layer || 'board'] || '其他';
-		if (!groups.has(layer))
-			groups.set(layer, []);
-		groups.get(layer).push(listItem(e.id, name(d, e.id), e.kind, '', selected.has(e.id)));
+		const layer = e.layer || 'board';
+		const title = e.construction ? '构造几何' : layerLabel(layer, e.pcbLayerId) || '其他';
+		if (!groups.has(title))
+			groups.set(title, { layer: e.construction ? null : layer, rows: [] });
+		groups.get(title).rows.push(listItem(e.id, name(d, e.id), e.kind, '', selected.has(e.id)));
 	}
 	let tree = heading('board', sheetName(d), `${entities.length} 个实体`);
 	if (!entities.length)
 		tree += '<div class="section-text inspector-empty">选择绘制工具开始草图</div>';
-	for (const [layer, rows] of groups)
-		tree += section(layer, rows.join(''));
+	for (const [title, { layer, rows }] of groups)
+		tree += section(title, rows.join(''), layer);
 	if (d.patterns.length)
 		tree += section('阵列与偏移', d.patterns.map(k => listItem(k.id, name(d, k.id), k.kind, '', selected.has(k.id))).join(''));
 	if (selected.size > 1)
@@ -509,7 +522,7 @@ function renderPanel(root, w, refreshResult = false) {
 	const ids = sel.filter(id => d.entities[id] || d.points[id]);
 	const chips = sel.length
 		? `<div class="chips">${
-			sel.map(id => `<span class="chip"><button type="button" class="chip-name" data-act="only-${id}" title="只保留此项">${esc(name(d, id))}</button><button type="button" class="chip-remove" data-act="unpick-${id}" aria-label="从选择中移除${esc(name(d, id))}" title="移除">×</button></span>`).join('')
+			sel.map(id => `<span class="chip"><button type="button" class="chip-name" data-act="only-${id}" title="只保留此项">${esc(tool === 'dim' ? refName(d, id) : name(d, id))}</button><button type="button" class="chip-remove" data-act="unpick-${id}" aria-label="从选择中移除${esc(name(d, id))}" title="移除">×</button></span>`).join('')
 		}</div>${
 			sel.length > 1 ? buttons(btn('invertSelection', '反选'), btn('clearSelection', '取消选择')) : ''}`
 		: '<div class="section-text">请在草图中选择</div>';
@@ -537,6 +550,8 @@ function renderPanel(root, w, refreshResult = false) {
 		}
 		return btn(`rel-${o.type}`, o.type === 'fix' && single?.kind === 'arc' ? '固定整弧' : relationNames[o.type]);
 	});
+	if (ids.length > 2 && ['select', 'relations', 'concentric'].includes(tool) && ids.every(id => ['circle', 'arc'].includes(d.entities[id]?.kind)))
+		actions.push(btn('rel-concentric', '同心'));
 	if (round && rels.some(o => o.type === 'fix')) {
 		const centerFree = w.mobility?.points[0]?.dof ?? (single.p[0] !== 'O');
 		const radiusFree = w.mobility?.radiusFree !== false;
@@ -559,6 +574,19 @@ function renderPanel(root, w, refreshResult = false) {
 			? heading(icon, name(d, sel[0]), sheetName(d), sel[0])
 			: sel.length ? heading('select', '所选对象', `${sel.length} 项`) : heading('board', sheetName(d), `${Object.keys(d.entities).length} 个实体`);
 	let extra = '';
+	const issue = w.geometryIssue;
+	if (issue?.at && tool === 'select') {
+		const x = format(issue.at.x, d.unit);
+		const y = format(issue.at.y, d.unit);
+		const choices = issue.contours?.map((ids, i) => btn(`pickContour-${i}`, `选中 ${i ? 'B' : 'A'} · ${ids.length} 项`)) || [];
+		s += `<div class="contour-warning">
+			<strong class="inspector-warning">${esc(issue.title || issue.message)}</strong>
+			${issue.detail ? `<div>${esc(issue.detail)}</div>` : ''}
+			<div class="section-text">X ${x} &nbsp; Y ${y} ${esc(d.unit)}</div>
+			${buttons(btn('locateContour', '定位冲突'))}
+			${choices.length ? `<div>存在几乎重合的两圈轮廓，请核对。</div>${buttons(...choices)}` : ''}
+		</div>`;
+	}
 	const partial = w.health?.partiallyRedundant || [];
 	const redundant = (w.health?.redundant || []).filter(id => !partial.includes(id));
 	if (redundant.length || partial.length) {
@@ -813,9 +841,10 @@ function renderPanel(root, w, refreshResult = false) {
 			);
 		}
 		else if (dim) {
+			const refs = `<div class="section-text dimension-refs">${dim.reference ? '参考尺寸' : '驱动尺寸'} · ${esc(dim.refs.map(id => refName(d, id)).join(' ↔ '))}</div>`;
 			s += section(
 				dimNames[dim.type],
-				field(
+				refs + field(
 					'editDim',
 					'数值',
 					dim.expression
@@ -854,11 +883,13 @@ function renderPanel(root, w, refreshResult = false) {
 			if (objects.length) {
 				const keys = Object.entries(layers).filter(([key]) => !objects.some(o => o.kind === 'text') || textLayer(key));
 				const current = objects[0].layer || 'board';
-				const mixed = objects.some(o => (o.layer || 'board') !== current);
+				const caption = layerLabel(current, objects[0].pcbLayerId);
+				const mixed = objects.some(o => layerLabel(o.layer || 'board', o.pcbLayerId) !== caption);
 				const linked = d.pcbEdits?.some(edit => edit.members.some(id => ids.includes(id)));
+				const placeholder = mixed ? '多个图层' : caption !== layers[current] ? caption : '';
 				s += linked
-					? `<div class="inspector-layer"><div class="field"><span>原位编辑</span><strong>${mixed ? '多个图层' : esc(layers[current])}</strong></div></div>`
-					: `<div class="inspector-layer">${choice('entityLayer', '输出层', mixed ? [['', '多个图层'], ...keys] : keys, mixed ? '' : current)}</div>`;
+					? `<div class="inspector-layer"><div class="field"><span>原位编辑</span><strong>${mixed ? '多个图层' : swatch(current) + esc(caption)}</strong></div></div>`
+					: `<div class="inspector-layer">${choice('entityLayer', '输出层', placeholder ? [['', placeholder], ...keys] : keys, placeholder ? '' : current)}</div>`;
 			}
 			if (e?.kind === 'text') {
 				s += textControls(d, w.textEditing?.id === e.id ? w.textEditing.fields : textEditorFields(d, e), true, w);
@@ -928,7 +959,7 @@ function renderPanel(root, w, refreshResult = false) {
 		const fromPCB = w.references.some(ref => ref.pcb);
 		const references = w.references.map(({ sheet, group, pcb }) => {
 			const e = group.e;
-			const source = pcb ? `${layers[e.layer]}${e.singleLayerKeepout ? '（单层）' : ''}` : sheetName(sheet);
+			const source = pcb ? layerLabel(e.layer, e.pcbLayerId) : sheetName(sheet);
 			return `${source} · ${name(sheet, e.id)}`;
 		});
 		s += section('转换来源', references.length
@@ -966,7 +997,7 @@ function renderPanel(root, w, refreshResult = false) {
 		if (tool === 'mirror') {
 			s += section(
 				'镜像轴',
-				`<div class="section-text">${f.axis ? esc(name(d, f.axis)) : '请选择直线或中心线'}</div>${
+				`<div class="section-text">${w.pickedAxis ? esc(name(d, w.pickedAxis)) : '请选择直线或中心线'}</div>${
 					buttons(btn('axis', '拾取镜像轴'))}`,
 			);
 		}
@@ -977,7 +1008,7 @@ function renderPanel(root, w, refreshResult = false) {
 		s += section('剪裁选项', checkF('protectConstruction', '保留现有构造线') + checkF('keepAsConstruction', '剪掉的部分转为构造线'));
 	if (w.issue && tool === 'dim' && !f.reference)
 		s += section('尺寸冲突', buttons(btn('makeReference', '改为参考尺寸')));
-	const selectedRefs = new Set([...selected, ...(e?.p || [])]);
+	const selectedRefs = new Set([...selected, ...ids.flatMap(id => d.entities[id]?.p || [])]);
 	const relevant = d.constraints.filter(
 		c =>
 			!c.internal
@@ -989,11 +1020,11 @@ function renderPanel(root, w, refreshResult = false) {
 		s += section(
 			'尺寸与关系',
 			relevant.map((c) => {
-				const status = c.dangling ? ' · 引用失效' : partial.includes(c.id) ? ' · 部分冗余' : redundant.includes(c.id) ? ' · 冗余' : '';
+				const status = c.dangling ? ' · 引用失效' : partial.includes(c.id) ? ' · 部分冗余' : redundant.includes(c.id) ? ' · 冗余' : c.dimension && c.reference ? ' · 参考' : '';
 				const refs = c.refs.filter(id => !selected.has(id));
 				const pointLabel = id => e && pointRoles[e.kind] && e.p.includes(id) ? pointRoles[e.kind][e.p.indexOf(id)] : refName(d, id);
 				const value = c.dimension ? dimText(d, c, w.dimensionDecimals) : refs.map(pointLabel).join('、');
-				return listItem(c.id, (dimNames[c.type] || relationNames[c.type] || '中心关系') + status, c.dimension ? 'dim' : c.type, value, selected.has(c.id));
+				return listItem(c.id, (dimNames[c.type] || relationNames[c.type] || '几何关系') + status, c.dimension ? 'dim' : c.type, value, selected.has(c.id));
 			}).join(''),
 		);
 	}
@@ -1012,8 +1043,8 @@ function renderPanel(root, w, refreshResult = false) {
 		if (entities.length) {
 			const count = w.contourReport?.doc === d && !w.geometryIssue ? w.contourReport.count : null;
 			const message = count === null ? '' : count ? `${count} 个闭合轮廓或区域` : '无需闭合的图层';
-			const result = w.geometryIssue
-				? '<div class="inspector-result inspector-warning">轮廓存在问题</div>'
+			const result = w.geometryIssue && !w.geometryIssue.at
+				? `<div class="inspector-result inspector-warning">${esc(w.geometryIssue.message)}</div>`
 				: message ? `<div class="inspector-result">${glyph('check')}${message}</div>` : '';
 			s += section('草图检查', result + buttons(btn('checkContours', '检查轮廓是否闭合'), btn('fullyDefine', '完全定义草图')));
 		}

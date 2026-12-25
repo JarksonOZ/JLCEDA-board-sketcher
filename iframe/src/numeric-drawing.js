@@ -1,6 +1,6 @@
-import { drawEntity } from './commands.js';
+import { drawEntity, tangentAtEndpoint } from './commands.js';
 import { exactEllipse, parameterDisplay, readParameter } from './geometry-parameters.js';
-import { add, dir, dist, entity, mul, norm, perp, point, polar, sub, TAU, unit, xy } from './geometry.js';
+import { add, dir, dist, entity, mul, norm, perp, point, polar, sub, TAU, xy } from './geometry.js';
 import { createRelation } from './solver.js';
 
 const length = (key, label, value) => ({ key, label, value, type: 'length' });
@@ -80,18 +80,6 @@ export function numericDrawingValues(d, tool, variant, picks, f, places) {
 	]));
 }
 
-function tangentAtEndpoint(d, pos) {
-	const hit = Object.values(d.entities).find(e => ['line', 'arc'].includes(e.kind)
-		&& (e.kind === 'arc' ? e.p.slice(1) : e.p).some(id => dist(d.points[id], pos) < 0.00003));
-	if (!hit)
-		throw new Error('先拾取已有直线或圆弧的端点');
-	const [a, b, c] = hit.p.map(p => d.points[p]);
-	if (hit.kind === 'line')
-		return { entity: hit.id, vector: unit(dist(pos, a) < dist(pos, b) ? sub(a, b) : sub(b, a)) };
-	const end = dist(pos, c) < dist(pos, b);
-	return { entity: hit.id, vector: mul(unit(perp(sub(pos, a))), (hit.cw ? -1 : 1) * (end ? 1 : -1)) };
-}
-
 export function drawNumericEntity(d, tool, variant, picks, f, places) {
 	const values = numericDrawingValues(d, tool, variant, picks, f, places);
 	const origin = xy(values.x, values.y);
@@ -127,8 +115,8 @@ export function drawNumericEntity(d, tool, variant, picks, f, places) {
 		if (tool === 'arc' && variant === 2) {
 			if (!picks.length)
 				throw new Error('先拾取切线弧起点');
-			first = picks[0];
-			tied = tangentAtEndpoint(d, first);
+			tied = tangentAtEndpoint(d, picks[0], f.tangentTo);
+			first = { ...d.points[tied.ref], ref: tied.ref };
 			center = add(first, mul(perp(tied.vector), Math.sign(span) * r));
 			start = dir(sub(first, center));
 		}

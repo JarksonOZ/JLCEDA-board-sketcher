@@ -117,6 +117,27 @@ test('A mixed line and arc silhouette, non-regular polygon, slot, silk, mask and
 	assert.equal(sketchGeometry(candidate, [], 'all').entities.length, 15);
 });
 
+test('Coincident keepouts on different PCB layers remain independent and require full access', () => {
+	const layers = ['keepoutTop', 'keepoutBottom', 'keepout'];
+	const circles = layers.map(layer => ({ op: 'circle', x: 20, y: 20, diameter: 8, layer }));
+	const { candidate } = preview(blank(), [rect, ...circles], { scope: 'all' });
+	const regions = pcbOutputs(candidate).filter(o => o.kind === 'keepout');
+	assert.deepEqual(regions.map(o => o.layer), [1, 2, 12]);
+	assert.deepEqual(sketchGeometry(candidate, [], 'all').entities.filter(e => e.kind === 'circle').map(e => e.layer), layers);
+	assert.ok(sketchGeometry(candidate).entities.every(e => e.layer === 'board'));
+	for (const circle of circles)
+		assert.throws(() => preview(blank(), [rect, circle]), { code: 'PERMISSION_DENIED', field: 'layer' });
+});
+
+test('An existing inner-layer keepout reports its original copper layer without exposing the PCB object ID', () => {
+	const { candidate, summary: { added } } = preview(blank(), [{ op: 'circle', layer: 'keepout', x: 20, y: 20, diameter: 8 }], { scope: 'all' });
+	Object.assign(candidate.entities[added[0]], { singleLayerKeepout: true, pcbLayerId: 16, source: 'private' });
+	const [region] = sketchGeometry(candidate, [], 'all').entities;
+	assert.equal(region.pcbLayerId, 16);
+	assert.equal(region.source, undefined);
+	assert.equal(pcbOutputs(candidate)[0].layer, 16);
+});
+
 test('Modify an existing rectangle, keep hole center and reject a fully constrained outward drift', async () => {
 	const { candidate: d, summary } = preview(blank(), [rect, hole]);
 	const op = fillet(summary.aliases.outer);

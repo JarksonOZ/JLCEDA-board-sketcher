@@ -75,6 +75,19 @@ test('Confirmed 24-hole array becomes four editable drivers, no lost holes, and 
 	assert.ok(holes.some(p => dist(p.c, polar(Math.PI / 8, 35)) < 1e-7));
 });
 
+test('直槽和圆弧槽的槽宽标注包含有效阵列数量，单槽不显示数量', () => {
+	const d = blank();
+	for (const kind of ['slot', 'arcslot']) {
+		const pts = kind === 'slot' ? [xy(15, 0), xy(25, 0)] : [xy(0, 0), xy(35, 0), xy(0, 35)];
+		const id = entity(d, kind, pts.map(p => point(d, p)), { r: 2 });
+		const dim = { type: 'width', refs: [id] };
+		assert.equal(dimText(d, dim), '4 mm');
+		d.patterns.push({ kind: 'polar', n: 6, seeds: [id], center: xy(0, 0), span: TAU, skip: ['2'] });
+		assert.equal(dimText(d, dim), '4 mm × 5');
+		assert.equal(dimensionInputValue(d, dim), '4');
+	}
+});
+
 test('孔径标注按种子统计有效副本，跳过实例和删除阵列后同步更新', () => {
 	const d = blank();
 	const a = circle(d, xy(40, 0));

@@ -84,6 +84,34 @@ await test('Arcs retain the original direction. An open mask polyline stays a si
 	assert.throws(() => pcbOutputs(d), /连续/);
 });
 
+await test('禁止区域仅与同层禁止区域组成内外环，跨层重叠和挖槽各自独立', () => {
+	const d = blank();
+	for (const key of ['keepoutTop', 'keepoutBottom', 'keepout', 'cutout']) {
+		for (const r of [10, 8])
+			shape(d, key, 'circle', [[20, 15]], { r });
+	}
+	const items = pcbOutputs(d);
+	assert.deepEqual(items.map(e => [e.kind, e.layer, e.source.length]), [
+		['keepout', 1, 2],
+		['keepout', 2, 2],
+		['keepout', 12, 2],
+		['slot', 12, 2],
+	]);
+});
+
+await test('旧草图中单层禁止区域的副本保留原层，异常值或不匹配的原位层号中止放置', () => {
+	const d = blank();
+	for (const pcbLayerId of [1, 2, 15, 44])
+		shape(d, 'keepout', 'circle', [[20, 15]], { r: 10, singleLayerKeepout: true, pcbLayerId });
+	assert.deepEqual(pcbOutputs(d).map(e => e.layer), [1, 2, 15, 44]);
+	const e = Object.values(d.entities)[0];
+	delete e.pcbLayerId;
+	assert.throws(() => pcbOutputs(d), /原始层号/);
+	e.layer = 'keepoutTop';
+	edit(d, 'keepout', e.layer, 2, [e.id]);
+	assert.throws(() => pcbOutputs(d), /原位编辑不能更换/);
+});
+
 await test('Nested islands and holes stay in the same region, a silkscreen fill stays a fill, and single-layer keepouts retain their layer', () => {
 	const d = blank();
 	const circles = (key, radii) => radii.map(r => shape(d, key, 'circle', [[20, 15]], { r }));

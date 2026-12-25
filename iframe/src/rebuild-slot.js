@@ -3,13 +3,11 @@ import { inPlaceOutputs } from './pcb-layers.js';
 import { sheetId } from './sheets.js';
 
 const degree = Math.PI / 180;
-// PCB 坐标精确到 0.00001 mil。重建后的边界偏差须控制在 1 nm 以内，
-// 同时核对每段圆弧的弯曲方向。
-const tolerance = 1e-6;
+// 兼容直槽端点舍入到 0.0001 mil 的路径，校验两侧端点和半圆中点。
 const layerOf = e => e.layer || 'board';
 const supported = e => !e.construction && ['board', 'cutout'].includes(layerOf(e));
 
-function slotFeature(kind, ids, layer, points, r, cw) {
+export function slotFeature(kind, ids, layer, points, r, cw) {
 	const [a, b, c] = points;
 	const { x: cx, y: cy } = c ? a : mix(a, b, 0.5);
 	const angle = dir(sub(b, a)) / degree;
@@ -81,6 +79,7 @@ function recognize(ring, layer) {
 	}
 	catch { return; }
 	const pieces = curvePieces({ points: shape.points }, { ...shape, kind: f.kind, p: shape.points.map((_, i) => i) });
+	const tolerance = straight ? 0.000005 : 1e-6;
 	if (pieces.every((p, i) => dist(p.a, path[i].a) <= tolerance && dist(p.b, path[i].b) <= tolerance
 		&& (p.k === 'L' || dist(edgeAt(p, 0.5), edgeAt(path[i], 0.5)) <= tolerance))) {
 		return f;
@@ -93,6 +92,7 @@ function dependencies(d) {
 	const busy = new Set();
 	const owners = new Map();
 	const bindings = new Map();
+	const inferred = new Map();
 	for (const e of Object.values(d.entities)) {
 		for (const pid of entityPoints(e)) {
 			if (!owners.has(pid))
@@ -107,6 +107,14 @@ function dependencies(d) {
 		}
 	}
 	for (const c of [...d.constraints, ...(d.repairQueue || [])]) {
+		if (c.pcbInferred) {
+			for (const id of c.refs) {
+				if (!inferred.has(id))
+					inferred.set(id, []);
+				inferred.get(id).push(...c.refs);
+			}
+			continue;
+		}
 		for (const ref of c.refs)
 			busy.add(ref);
 	}
@@ -128,6 +136,9 @@ function dependencies(d) {
 		}
 	}
 	return (ids) => {
+		// 只允许由原生槽替代内部推断关系，不得断开与槽外图元的关联。
+		if (ids.some(id => inferred.get(id)?.some(other => !ids.includes(other))))
+			return false;
 		const edit = bindings.get(ids[0]);
 		if (edit && (edit.kind !== 'slot' || edit.key !== 'cutout' || edit.layer !== 12 || edit.members.length !== ids.length))
 			return false;
@@ -189,6 +200,7 @@ export function rebuildSlot(d, feature) {
 	const output = () => inPlaceOutputs({ ...d, pcbEdits: [edit] })[0].source;
 	const unchanged = edit && JSON.stringify(output()) === JSON.stringify(edit.baseline);
 	const first = d.entities[id];
+	d.constraints = d.constraints.filter(c => !c.pcbInferred || !c.refs.every(ref => f.ids.includes(ref)));
 	for (const key of f.ids) {
 		for (const pid of d.entities[key].p)
 			delete d.points[pid];
@@ -212,7 +224,11 @@ export function editSlot(d, feature, values) {
 	if (!values || !Object.keys(values).length || Object.entries(values).some(([k, v]) => !Object.hasOwn(f.params, k) || !Number.isFinite(v)))
 		throw new Error('请提供有效的槽孔参数');
 	const e = d.entities[f.ids[0]];
-	const shape = slotShape({ ...f.params, ...values });
+	setSlotGeometry(d, e, { ...f.params, ...values });
+}
+
+export function setSlotGeometry(d, e, params) {
+	const shape = slotShape(params);
 	for (const [i, p] of shape.points.entries()) {
 		if (e.p[i] === 'O' && dist(p, d.points.O) > EPS)
 			throw new Error('槽孔定义点位于原点，不能移动');
@@ -220,7 +236,7 @@ export function editSlot(d, feature, values) {
 			throw new Error('槽孔超出草图坐标范围');
 	}
 	e.r = shape.r;
-	if (f.kind === 'arcslot')
+	if (e.kind === 'arcslot')
 		e.cw = shape.cw;
 	for (const [i, pid] of e.p.entries()) {
 		if (pid !== 'O')

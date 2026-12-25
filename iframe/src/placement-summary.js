@@ -1,6 +1,6 @@
 import { pathOf } from './canvas.js';
 import { clamp, format } from './geometry.js';
-import { layers } from './pcb-layers.js';
+import { keepoutLayer, layerLabel } from './pcb-layers.js';
 import { physicalBox } from './topology.js';
 
 // 两幅预览图共用 PCB 原点和比例尺，便于看出平移量。
@@ -99,7 +99,7 @@ export function placementSummary(outputs, plan, unit) {
 	const planned = outputs.filter(output => !output.inPlace && (!plan.artworkOnly || !output.board));
 	const board = planned.find(item => item.kind === 'outline');
 	const holes = planned.filter(item => item.kind === 'cutout' || item.kind === 'slot').length;
-	const other = planned.filter(item => !['outline', 'cutout', 'slot'].includes(item.kind)).length;
+	const other = planned.filter(item => !['outline', 'cutout', 'slot', 'keepout'].includes(item.kind)).length;
 	const bound = planned.reduce((n, item) => (item.segments || []).reduce((m, p) => Math.max(m, p.errorBound || 0), n), 0);
 	const content = document.createDocumentFragment();
 	function element(tag, text) {
@@ -125,17 +125,26 @@ export function placementSummary(outputs, plan, unit) {
 		counts('内槽', `${holes} 个`);
 	if (other)
 		counts('图层图元', `${other} 个`);
-	if (plan.updates?.length) {
+	function countLayers(items, getName) {
 		const byLayer = new Map();
-		for (const item of plan.updates)
-			byLayer.set(item.layer, (byLayer.get(item.layer) || 0) + 1);
+		for (const item of items) {
+			const name = getName(item);
+			byLayer.set(name, (byLayer.get(name) || 0) + 1);
+		}
+		return byLayer;
+	}
+	const regions = planned.filter(item => item.kind === 'keepout');
+	for (const [name, count] of countLayers(regions, item => layerLabel(keepoutLayer(item.layer), item.layer)))
+		counts(name, `${count} 个`);
+	if (plan.updates?.length) {
+		const byLayer = countLayers(plan.updates, item => layerLabel(item.layer, item.pcbLayerId));
 		if (byLayer.size > 1)
 			counts('原位更新', `共 ${plan.updates.length} 个`);
-		for (const [key, count] of byLayer)
-			counts(layers[key], byLayer.size > 1 ? `${count} 个` : `原位更新 ${count} 个`);
+		for (const [name, count] of byLayer)
+			counts(name, byLayer.size > 1 ? `${count} 个` : `原位更新 ${count} 个`);
 	}
 	else if (!planned.length) {
-		counts('原位编辑', '无变化');
+		counts(plan.artworkOnly ? '板框' : '原位编辑', '无变化');
 	}
 	if (bound)
 		counts('最大离散误差', `≤ ${Number(bound.toPrecision(3))} mm`);
@@ -175,7 +184,7 @@ export function placementSummary(outputs, plan, unit) {
 			existing('处理方式', planned.length ? '保留原板框，仅放置图层图元' : '保留原板框');
 		if (plan.repair) {
 			existing('原板框诊断', plan.repair);
-			existing('修复并替换', `${plan.replace.length} 个图元（含孤立边）`);
+			existing('修复并替换', `${plan.replace.length} 个图元`);
 		}
 		else if (plan.replace.length) {
 			existing('将替换', `${plan.replace.length} 个外框图元`);

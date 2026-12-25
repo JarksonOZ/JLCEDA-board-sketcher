@@ -1,7 +1,7 @@
 {
 	"name": "board-sketcher",
 	"type": "module",
-	"version": "0.0.9",
+	"version": "0.0.14",
 	"private": true,
 	"description": "Parametric board-outline sketcher for EasyEDA Pro",
 	"author": "Board Sketcher contributors",
@@ -18,7 +18,7 @@
 		"fix": "eslint --fix",
 		"build": "npm run compile && ts-node ./build/packaged.ts",
 		"test:solver": "node ./scripts/solver-smoke.mjs",
-		"test:sketch": "node ./scripts/beta-sketch-test.mjs && node ./scripts/geometry-regression.mjs && node ./scripts/host-regression-test.mjs && node ./scripts/in-place-outputs-test.mjs && node ./scripts/sketch-transform-test.mjs && node ./scripts/external-api-test.mjs && node ./scripts/automation-geometry-test.mjs && node --test scripts/definition-*-test.mjs scripts/rebuild-*-test.mjs scripts/picture-*-test.mjs",
+		"test:sketch": "node ./scripts/beta-sketch-test.mjs && node ./scripts/geometry-regression.mjs && node ./scripts/host-regression-test.mjs && node ./scripts/in-place-outputs-test.mjs && node ./scripts/sketch-transform-test.mjs && node ./scripts/external-api-test.mjs && node ./scripts/automation-geometry-test.mjs && node --test scripts/pcb-arc-recovery-test.mjs scripts/topology-contact-test.mjs scripts/mirror-*-test.mjs scripts/sketch-tools-review-test.mjs scripts/definition-*-test.mjs scripts/rebuild-*-test.mjs scripts/picture-*-test.mjs",
 		"test:release": "node ./scripts/release-readiness-test.mjs",
 		"debug": "ts-node ./build/dev.ts",
 		"update:check": "ts-node ./build/update.ts check",

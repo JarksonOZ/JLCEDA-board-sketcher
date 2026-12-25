@@ -5,12 +5,20 @@ import {
 	dir,
 	dist,
 	dot,
+	edgeAt,
+	edgeParams,
 	EPS,
 	intersections,
+	L,
+	lengthOf,
+	mul,
 	nearestPiece,
 	outlines,
+	perp,
 	polar,
+	positive,
 	sub,
+	TAU,
 	unit,
 	validate,
 } from './geometry.js';
@@ -93,15 +101,17 @@ function physicalBox(p) {
 		maxY: Math.max(...pts.map(q => q.y)),
 	};
 }
-function overlap(a, b) {
+function overlapPoint(a, b) {
 	if (a.k === 'L' && b.k === 'L') {
 		const u = unit(sub(a.b, a.a));
 		if (Math.abs(cross(u, sub(b.a, a.a))) > 1e-6 || Math.abs(cross(u, sub(b.b, a.a))) > 1e-6)
-			return false;
+			return null;
 		const l = dist(a.a, a.b);
 		const s = dot(u, sub(b.a, a.a));
 		const e = dot(u, sub(b.b, a.a));
-		return Math.min(l, Math.max(s, e)) - Math.max(0, Math.min(s, e)) > 1e-6;
+		const lo = Math.max(0, Math.min(s, e));
+		const hi = Math.min(l, Math.max(s, e));
+		return hi - lo > 1e-6 ? add(a.a, mul(u, (lo + hi) / 2)) : null;
 	}
 	if (
 		a.k !== 'L'
@@ -110,30 +120,81 @@ function overlap(a, b) {
 		&& Math.abs((a.r ?? dist(a.c, a.a)) - (b.r ?? dist(b.c, b.a))) < 1e-6
 	) {
 		if (a.k === 'C' || b.k === 'C')
-			return true;
-		const turn = 2 * Math.PI;
-		const intervals = (p) => {
-			const q = p.sw < 0 ? p.b : p.a;
-			const start = (dir(sub(q, p.c)) + turn) % turn;
-			const end = start + Math.abs(p.sw);
-			return end > turn
-				? [
-						[start, turn],
-						[0, end - turn],
-					]
-				: [[start, end]];
-		};
-		return intervals(a).some(x =>
-			intervals(b).some(y => Math.min(x[1], y[1]) - Math.max(x[0], y[0]) > 1e-7),
-		);
+			return edgeAt(a.k === 'C' ? b : a, 0.5);
+		// 将圆弧起点统一到逆时针方向，跨越零度的公共区间也取完整弧段的中点。
+		const start = p => positive(dir(sub(p.sw < 0 ? p.b : p.a, p.c)));
+		const x = start(a);
+		const y = start(b);
+		let span = EPS;
+		let point = null;
+		for (const shift of [-TAU, 0, TAU]) {
+			const lo = Math.max(x, y + shift);
+			const hi = Math.min(x + Math.abs(a.sw), y + shift + Math.abs(b.sw));
+			if (hi - lo > span) {
+				span = hi - lo;
+				point = add(a.c, polar((lo + hi) / 2, dist(a.a, a.c)));
+			}
+		}
+		return point;
 	}
-	return false;
+	return null;
+}
+// 短边的叉积和判别式会随边长缩小。临时扩展至单位长度求交，再用原线段裁掉延长线上的交点。
+function extendShortEdge(p) {
+	return p.k === 'L' && dist(p.a, p.b) < 1 ? L(p.a, add(p.a, unit(sub(p.b, p.a)))) : p;
+}
+function contourHits(a, b) {
+	const u = extendShortEdge(a);
+	const v = extendShortEdge(b);
+	const hits = intersections(u, v);
+	if (u === a && v === b)
+		return hits;
+	return hits.filter(q => [a, b].every((p) => {
+		if (p.k !== 'L')
+			return Math.abs(dist(q, p.c) - (p.r ?? dist(p.a, p.c))) <= EPS;
+		const t = edgeParams(p, q);
+		return t >= -EPS && t <= 1 + EPS;
+	}));
+}
+function atEnd(p, q, tol = EPS) {
+	return p.k !== 'C' && (dist(q, p.a) < tol || dist(q, p.b) < tol);
+}
+function crosses(a, b, q) {
+	if (atEnd(a, q) || atEnd(b, q))
+		return false;
+	const tangent = p => p.k === 'L' ? unit(sub(p.b, p.a)) : perp(unit(sub(q, p.c)));
+	return Math.abs(cross(tangent(a), tangent(b))) > 1e-6;
+}
+// 只在已检出接触后提示整圈疑似重复。沿周长双向采样，避免将局部共边当成两份外框。
+// 这个容差不参与闭合检查，也不能据此自动合并或删除图形。
+function similarRings(a, b) {
+	const length = ring => ring.reduce((sum, p) => sum + lengthOf(p), 0);
+	const la = length(a);
+	const lb = length(b);
+	const tolerance = Math.min(0.01, la * 0.001);
+	if (!la || !lb || Math.abs(la - lb) > tolerance * 8)
+		return false;
+	function follows(from, to, total) {
+		let i = 0;
+		let start = 0;
+		for (let j = 0; j < 64; j++) {
+			const offset = j * total / 64;
+			while (i + 1 < from.length && start + lengthOf(from[i]) < offset)
+				start += lengthOf(from[i++]);
+			const q = edgeAt(from[i], (offset - start) / lengthOf(from[i]));
+			if (!to.some(edge => dist(q, nearestPiece(edge, q)) <= tolerance))
+				return false;
+		}
+		return true;
+	}
+	return follows(a, b, la) && follows(b, a, lb);
 }
 function inspect(rings) {
 	const list = rings
 		.flatMap((ring, ri) => ring.map((p, idx) => ({ p, ri, idx, b: physicalBox(p) })))
 		.sort((a, b) => a.b.minX - b.b.minX);
 	const tol = 1e-6;
+	let touch;
 	for (let i = 0; i < list.length; i++) {
 		const a = list[i];
 		for (let j = i + 1; j < list.length && list[j].b.minX <= a.b.maxX + tol; j++) {
@@ -143,25 +204,45 @@ function inspect(rings) {
 			const adjacency
 				= a.ri === b.ri
 					&& (Math.abs(a.idx - b.idx) === 1 || Math.abs(a.idx - b.idx) === rings[a.ri].length - 1);
-			const hits = intersections(a.p, b.p);
+			const hits = contourHits(a.p, b.p);
+			// 共线直线的求交结果为空，仍需检查不同轮廓或非相邻边共用端点的情况。
+			if (!adjacency && !hits.length && a.p.k === 'L' && b.p.k === 'L') {
+				const endpoint = [a.p.a, a.p.b].find(q => atEnd(b.p, q));
+				if (endpoint)
+					hits.push(endpoint);
+			}
 			if (a.p.k === 'A' && b.p.k === 'A' && dist(a.p.c, b.p.c) < 1e-7) {
 				for (const q of [a.p.a, a.p.b]) {
 					if (dist(nearestPiece(b.p, q), q) < 1e-7)
 						hits.push(q);
 				}
 			}
-			const touching = hits.some(
-				p =>
-					!adjacency
-					|| ![a.p, b.p].every(s => s.k !== 'C' && (dist(p, s.a) < 0.00004 || dist(p, s.b) < 0.00004)),
-			);
-			if (touching || overlap(a.p, b.p)) {
-				const err = new Error(`轮廓相交、相切或重叠：${[a.p.owner, b.p.owner].join('、')}`);
-				err.ids = [a.p.owner, b.p.owner];
-				throw err;
+			const contacts = adjacency ? hits.filter(q => !atEnd(a.p, q, 0.00004) || !atEnd(b.p, q, 0.00004)) : hits;
+			const overlap = overlapPoint(a.p, b.p);
+			if (!overlap && !contacts.length)
+				continue;
+			const crossing = contacts.find(q => crosses(a.p, b.p, q));
+			const point = overlap || crossing || contacts[0];
+			const kind = overlap ? 'overlap' : crossing ? 'cross' : 'touch';
+			// 同一段重边常先碰到邻边端点，优先标出交叉点或重叠区间。
+			if (kind === 'touch' && touch)
+				continue;
+			const detail = { overlap: '重叠', cross: '交叉', touch: '相切或端点接触' }[kind];
+			const ids = [a.p.owner, b.p.owner];
+			const err = new Error(`轮廓相交（${detail}）：${ids.join('、')}`);
+			err.ids = ids;
+			err.at = point;
+			err.contact = { kind, point };
+			if (a.ri !== b.ri && similarRings(rings[a.ri], rings[b.ri])) {
+				err.similarContours = [a.ri, b.ri].map(ri => [...new Set(rings[ri].map(p => p.owner))]);
 			}
+			if (kind !== 'touch')
+				throw err;
+			touch = err;
 		}
 	}
+	if (touch)
+		throw touch;
 }
 function pcbPoint(p) {
 	return [p.x, p.y].map(n => Number((n / MIL).toFixed(5)));

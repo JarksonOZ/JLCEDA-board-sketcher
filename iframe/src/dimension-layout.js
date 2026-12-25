@@ -1,6 +1,7 @@
 import { entityPoints, format, patternTransforms, units } from './geometry.js';
 import { fixedSketchDecimal } from './precision.js';
 import { listArrays } from './rebuild-array.js';
+import { listSlotArrays } from './rebuild-slot-array.js';
 import { measure, radians } from './solver.js';
 
 const dimensionSymbols = { radius: 'R', diameter: 'Ø', semiMajor: 'a = ', semiMinor: 'b = ', major: '2a = ', minor: '2b = ', conicRho: 'ρ = ' };
@@ -20,12 +21,17 @@ function dimensionInputValue(d, c) {
 function holeCount(d, c) {
 	const id = c.refs[0];
 	const hole = d.entities[id];
-	if (c.dangling || c.broken || hole?.kind !== 'circle' || hole.construction)
+	if (c.dangling || c.broken || !['circle', 'slot', 'arcslot'].includes(hole?.kind) || hole.construction)
 		return 1;
 	const layer = hole.layer || 'board';
 	const members = new Set([id]);
+	if (hole.kind === 'slot' && d.groups?.length) {
+		const group = listSlotArrays(d).find(f => f.bound && f.ids.includes(id));
+		for (const other of group?.ids || [])
+			members.add(other);
+	}
 	// 原位孔组和同径孔组保留了各个实体，普通阵列则只保留种子孔。
-	if ((c.groupDriver || d.pcbEdits?.length) && d.constraints.some(r => r.type === 'equal' && r.autoDefined && r.refs.includes(id))) {
+	if (hole.kind === 'circle' && (c.groupDriver || d.pcbEdits?.length) && d.constraints.some(r => r.type === 'equal' && r.autoDefined && r.refs.includes(id))) {
 		const group = listArrays(d).find(f => f.ids.length > 1 && f.ids.includes(id));
 		for (const other of group?.ids || []) {
 			const e = d.entities[other];
@@ -57,7 +63,7 @@ function dimText(d, c, decimals = null, measured = dimensionValue(d, c)) {
 	else {
 		n = fixedSketchDecimal(value, decimals);
 	}
-	const count = c.type === 'diameter' ? holeCount(d, c) : 1;
+	const count = c.type === 'diameter' || c.type === 'width' ? holeCount(d, c) : 1;
 	const s = `${dimensionSymbol(c.type)}${n}${suffix && suffix !== '°' ? ' ' : ''}${suffix}${count > 1 ? ` × ${count}` : ''}`;
 	return c.reference ? `(${s})` : s;
 }

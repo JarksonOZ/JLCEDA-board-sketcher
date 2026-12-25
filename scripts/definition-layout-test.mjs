@@ -7,6 +7,7 @@ import { applyDefinitionGroups, detectDefinitionGroups } from '../iframe/src/def
 import { visibleDimensions } from '../iframe/src/dimension-layout.js';
 import { planDefinition } from '../iframe/src/fully-define.js';
 import { blank, copy, entity, point, polar, rule, xy } from '../iframe/src/geometry.js';
+import { layerColor, layerDefaults } from '../iframe/src/layer-colors.js';
 import { nativeSolve } from '../iframe/src/native.js';
 import { createRelation, makeDimension } from '../iframe/src/solver.js';
 
@@ -34,6 +35,46 @@ function draw(d, dimensionMode, selection = [], v = view, dimensions = true) {
 	});
 	return svg.innerHTML;
 }
+
+test('欠定义描边保留各绘制层和文字原色，已定义、选择、冲突及低对比度仍有区别', () => {
+	const d = blank();
+	const id = circle(d, xy(0, 0), 5);
+	const label = entity(d, 'text', [point(d, xy(10, 8))], { text: 'TEST', height: 3, layer: 'silkTop' });
+	const render = (prefs, overrides = {}) => {
+		const svg = {};
+		drawScene(svg, view, d, prefs, {
+			picks: [],
+			selection: [],
+			fullyDefined: new Set(),
+			overDefined: new Set(),
+			...overrides,
+		});
+		return svg.innerHTML;
+	};
+	for (const theme of ['light', 'dark']) {
+		const prefs = { theme, showDefinitionColors: true };
+		for (const key of Object.keys(layerDefaults[theme])) {
+			const layer = key === 'edge' ? 'board' : key;
+			d.entities[id].layer = layer;
+			const svg = render(prefs);
+			assert.ok(svg.includes(`stroke="${layerColor(layer, prefs)}"`));
+			assert.ok(svg.includes(`fill="${layerColor('silkTop', prefs)}"`));
+			assert.ok(svg.includes('stroke="var(--under)"'));
+			assert.ok(svg.includes('drop-shadow(0 0 1.5px var(--under))'));
+		}
+		assert.ok(!render({ theme }).includes('var(--under)'));
+		assert.ok(!render(prefs, { fullyDefined: new Set([id, label]) }).includes('var(--under)'));
+		for (const [state, expected] of [[{ selection: [id] }, 'sel'], [{ overDefined: new Set([id]) }, 'over'], [{ conflicts: [id] }, 'error']]) {
+			const svg = render(prefs, state);
+			assert.ok(svg.includes(`stroke="var(--${expected})"`));
+			assert.ok(!svg.includes('stroke="var(--under)"'));
+		}
+	}
+	d.entities[id].layer = 'silkTop';
+	const white = render({ showDefinitionColors: true, theme: 'light', colors: { light: { silkTop: '#ffffff' } } });
+	assert.ok(white.includes('stroke="#ffffff"') && white.includes('stroke="#26313a"'));
+	assert.ok(white.includes('fill="#ffffff"') && white.includes('drop-shadow(0 0 1px #26313a)'));
+});
 
 function checkLabels(svg, expected, v = view) {
 	const matches = svg.matchAll(/class="dimension-label" data-dim="([^"]+)" x="([^"]+)" y="([^"]+)" width="([^"]+)" height="([^"]+)"/g);

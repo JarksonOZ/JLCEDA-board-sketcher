@@ -1,4 +1,4 @@
-import { A, clamp, cross, curvatureFrame, dist, edgeAt, edgeParams, entity, intersections, L, mul, nearestPiece, norm, outlines, point, rule, splineBezierSpans, sub, TAU } from './geometry.js';
+import { A, clamp, cross, curvatureFrame, dist, edgeAt, edgeParams, edgeStyle, entity, intersections, L, mul, nearestPiece, norm, outlines, point, replaceEdgeMembers, rule, splineBezierSpans, sub, TAU } from './geometry.js';
 import { clipBezier, project } from './spline.js';
 import { physicalBox } from './topology.js';
 
@@ -218,7 +218,7 @@ function applyTrimRanges(d, index, marked, erase, keepAsConstruction = false) {
 		};
 		const ids = [];
 		let construction = e.construction;
-		const append = (k, ps, extra = {}) => ids.push(entity(d, k, ps, { construction, layer: e.layer || 'board', ...extra }));
+		const append = (k, ps, extra = {}) => ids.push(entity(d, k, ps, { ...edgeStyle(e), construction, ...extra }));
 		if (['circle', 'ellipse'].includes(e.kind) && kept.length > 1 && kept[0][0] === 0 && kept.at(-1)[1] === 1) {
 			const first = kept.shift();
 			kept.at(-1)[1] = 1 + first[1];
@@ -262,10 +262,7 @@ function applyTrimRanges(d, index, marked, erase, keepAsConstruction = false) {
 			}
 		}
 		const axis = d.constraints.find(c => c.refs.length === 1 && c.refs[0] === id && ['horizontal', 'vertical'].includes(c.type));
-		for (const pattern of d.patterns) {
-			if (pattern.kind !== 'offset' && pattern.seeds.includes(id))
-				pattern.seeds = pattern.seeds.flatMap(seed => seed === id ? ids : [seed]);
-		}
+		replaceEdgeMembers(d, [id], ids);
 		erase(d, [id]);
 		if (axis) {
 			for (const k of ids) {

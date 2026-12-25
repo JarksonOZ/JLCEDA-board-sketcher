@@ -67,6 +67,35 @@ function entity(d, kind, ids, opts = {}) {
 	d.entities[id] = { id, kind, p: [...ids], construction: false, layer: d.drawLayer || 'board', ...opts };
 	return id;
 }
+// 内层禁止区域沿用 keepout 类型，判断或继承输出层时还要看原始铜层号。
+function outputLayerKey(e) {
+	return e?.layer === 'keepout' && e.singleLayerKeepout ? e.pcbLayerId : e?.layer || 'board';
+}
+function edgeStyle(e) {
+	const style = { layer: e?.layer || 'board', construction: !!e?.construction };
+	if (style.layer === 'keepout' && e.singleLayerKeepout)
+		Object.assign(style, { singleLayerKeepout: true, pcbLayerId: e.pcbLayerId });
+	return style;
+}
+// 分割和合并会更换实体 ID，原位区域和阵列仍须引用编辑后的边。
+function replaceEdgeMembers(d, ids, replacements, insert = false) {
+	if (!replacements.length)
+		return;
+	const remap = (members, next) => insert ? [...members, ...next] : members.flatMap(id => id === ids[0] ? next : ids.includes(id) ? [] : [id]);
+	for (const edit of d.pcbEdits || []) {
+		if (!ids.every(id => edit.members.includes(id)))
+			continue;
+		if (['line', 'arc', 'text'].includes(edit.kind) && (replacements.length !== 1 || d.entities[replacements[0]].kind !== edit.kind))
+			throw new Error('原位编辑不能更换原图元类型，请先解除关联');
+		const retained = replacements.filter(id => !d.entities[id].construction);
+		if (retained.length)
+			edit.members = remap(edit.members, retained);
+	}
+	for (const k of d.patterns) {
+		if (ids.every(id => k.seeds.includes(id)))
+			k.seeds = remap(k.seeds, replacements);
+	}
+}
 function rule(d, type, refs, opts = {}) {
 	const c = { id: `c${++d.seq}`, type, refs: [...refs], ...opts };
 	d.constraints.push(c);
@@ -614,13 +643,14 @@ function outlines(d, construction = false, tol = 0.008) {
 	}
 	for (const k of d.patterns) {
 		if (k.kind === 'offset') {
-			if (!k.layer && new Set(k.seeds.map(id => d.entities[id]?.layer || 'board')).size > 1)
+			if (!k.layer && new Set(k.seeds.map(id => outputLayerKey(d.entities[id]))).size > 1)
 				throw new Error('关联偏移的种子必须在同一 PCB 输出层');
 			const pieces = offsetPieces(
 				k.seeds.flatMap(id => cache.get(id) || []),
 				k,
 			);
-			groups.push({ id: k.id, e: { id: k.id, kind: 'offset', p: [], construction: false, layer: k.layer || d.entities[k.seeds[0]]?.layer || 'board' }, pieces });
+			const style = k.layer ? { layer: k.layer } : edgeStyle(d.entities[k.seeds[0]]);
+			groups.push({ id: k.id, e: { id: k.id, kind: 'offset', p: [], ...style, construction: false }, pieces });
 			continue;
 		}
 		const placements = patternTransforms(k, d);
@@ -789,6 +819,7 @@ export {
 	dot,
 	edgeAt,
 	edgeParams,
+	edgeStyle,
 	entity,
 	entityPoints,
 	EPS,
@@ -806,11 +837,13 @@ export {
 	numberInput,
 	offsetPieces,
 	outlines,
+	outputLayerKey,
 	patternTransforms,
 	perp,
 	point,
 	polar,
 	positive,
+	replaceEdgeMembers,
 	reverse,
 	rule,
 	samples,

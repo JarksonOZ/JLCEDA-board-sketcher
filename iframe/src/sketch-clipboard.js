@@ -180,6 +180,11 @@ export function pasteSketchSelection(d, clipboard, { at = clipboard.base, layer 
 		map.set(id, point(d, add(position, delta)));
 	const result = [];
 	for (const { id, kind, p, ...options } of entities) {
+		// 复制到指定层时以目标层为准。剪切的原位图元仍须保留 PCB 绑定。
+		if (layer && options.singleLayerKeepout && !clipboard.pcbEdits?.some(edit => edit.members.includes(id))) {
+			delete options.singleLayerKeepout;
+			delete options.pcbLayerId;
+		}
 		options.layer = layer ?? options.layer ?? 'board';
 		if (options.handles)
 			options.handles = Object.fromEntries(Object.entries(options.handles).map(([key, id]) => [key, map.get(id)]));

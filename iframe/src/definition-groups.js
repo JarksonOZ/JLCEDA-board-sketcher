@@ -2,9 +2,7 @@ import { add, dir, dist, entity, entityPoints, EPS, format, mul, patternTransfor
 import { sheetId } from './sheets.js';
 import { createRelation, makeDimension } from './solver.js';
 
-// PCB 各轴坐标舍入到 0.00001 mil。重建阵列实例时，
-// 种子孔、形心和原始孔心的坐标误差会叠加。
-// 仅对阵列位置放宽 1 纳米的容差，孔径仍按原精度判断。
+// 重建阵列时，种子孔、形心和原始孔心的坐标误差会叠加。
 const positionTolerance = 1e-6;
 
 // 将圆转换为虚拟阵列实例时会删除原圆及其圆心。
@@ -48,8 +46,11 @@ function unavailable(d) {
 
 function matches(d, pattern, members) {
 	const seed = members[0];
+	// 回读的孔心可能已舍入到 0.0001 mil 或 0.00001 mm。仅圆周阵列的孔位
+	// 允许最多 5 纳米误差，逐孔校验角度和半径，孔径仍按原精度判断。
+	const tolerance = d.pcbOutline && pattern.kind === 'polar' ? 0.000005 : positionTolerance;
 	return patternTransforms(pattern, d).every(({ map }, i) =>
-		dist(map(seed.p), members[i].p) <= positionTolerance && Math.abs(seed.r - members[i].r) <= EPS);
+		dist(map(seed.p), members[i].p) <= tolerance && Math.abs(seed.r - members[i].r) <= EPS);
 }
 
 // 仅识别完整的矩形阵列。若无关孔组中恰好有几个孔对齐，

@@ -60,8 +60,9 @@ const relationNames = {
 	concentric: '同心',
 	coradial: '同圆弧',
 	equal: '相等',
+	equalRadius: '等半径',
 	midpoint: '中点',
-	symmetric: '对称',
+	symmetric: '轴对称',
 	intersection: '交点',
 	fix: '固定',
 	curvature: '曲率连续',
@@ -194,6 +195,14 @@ export function lineGapNeedsParallel(d, refs) {
 	return !['horizontal', 'vertical'].some(type => refs.every(id => active.some(c => c.type === type && c.refs.length === 1 && c.refs[0] === id)));
 }
 export function sharedTangentPoint(d, first, second) {
+	// 直线端点已约束在圆周时，点在圆上与圆心到直线的距离在切点处梯度重合。
+	// 复用端点处半径垂直的方程。两个端点都落在圆上时不能任取一个作切点。
+	if (first.kind === 'line' && ['circle', 'arc'].includes(second.kind)) {
+		const onCurve = first.p.filter(id => d.constraints.some(c => c.type === 'coincident' && !c.reference && !c.dangling
+			&& c.refs[0] === id && c.refs[1] === second.id));
+		if (onCurve.length === 1)
+			return onCurve[0];
+	}
 	if (second.kind !== 'arc' || !['line', 'arc'].includes(first.kind))
 		return undefined;
 	const ends = first.kind === 'line' ? first.p : first.p.slice(1);
@@ -273,8 +282,9 @@ function deviations(d, c) {
 		case 'symmetric': {
 			const [l, r] = ends(d, h);
 			const axis = unit(sub(r, l));
-			const pts = u.flatMap((p, i) => {
-				const q = v[i];
+			const pts = symmetricPairs(d, c).flatMap(([a, b, opposite]) => {
+				const p = d.points[a];
+				const q = opposite ? mix(d.points[b], d.points[opposite], 2) : d.points[b];
 				return [lineDistance(mix(p, q, 0.5), l, r), dot(sub(q, p), axis)];
 			});
 			if (e?.r !== undefined)
@@ -366,14 +376,76 @@ function applicable(d, input) {
 		const p = ks.indexOf('point');
 		if (p >= 0 && ks.filter(k => k === 'point').length === 1)
 			push('intersection', [refs[p], ...refs.filter((_, i) => i !== p)]);
-		const axis = ks.lastIndexOf('line');
+		const guides = refs.filter(id => kind(d, id) === 'line' && d.entities[id].construction);
+		const axis = guides.length === 1 ? refs.indexOf(guides[0]) : ks.lastIndexOf('line');
 		if (axis >= 0) {
 			const other = refs.filter((_, i) => i !== axis);
-			if (kind(d, other[0]) === kind(d, other[1]) && ends(d, other[0]).length === ends(d, other[1]).length)
+			const type = kind(d, other[0]);
+			if (type === kind(d, other[1]) && ['point', 'line', 'circle', 'arc', 'ellipse', 'slot', 'arcslot'].includes(type))
 				push('symmetric', [...other, refs[axis]]);
 		}
 	}
 	return options;
+}
+// 只在用户主动选中一组圆和圆弧时跨层关联。共弦圆弧先配对，避免
+// 两弧各自连向同一整圆时，把已经由共弦限制的方向重复提交给求解器。
+export function addConcentricGroup(d, refs) {
+	const parent = new Map();
+	function find(p) {
+		while (parent.has(p))
+			p = parent.get(p);
+		return p;
+	}
+	function join(a, b) {
+		const p = find(a);
+		const q = find(b);
+		if (p === q)
+			return false;
+		parent.set(q, p);
+		return true;
+	}
+	for (const c of d.constraints) {
+		if (c.dangling || c.reference)
+			continue;
+		const [a, b] = c.refs;
+		if (['concentric', 'coradial'].includes(c.type))
+			join(d.entities[a].p[0], d.entities[b].p[0]);
+		else if (c.type === 'coincident' && d.points[a] && d.points[b])
+			join(a, b);
+	}
+	const added = [];
+	function link(a, b) {
+		if (join(a.p[0], b.p[0]))
+			added.push(createRelation(d, 'concentric', [a.id, b.id]));
+	}
+	const chords = new Map();
+	const items = refs.map(id => d.entities[id]);
+	for (const e of items) {
+		if (!['arc', 'circle'].includes(e?.kind))
+			throw new Error('同心关系只适用于圆和圆弧');
+		if (e.kind === 'arc') {
+			const key = e.p.slice(1).sort().join(',');
+			if (chords.has(key))
+				link(chords.get(key), e);
+			else chords.set(key, e);
+		}
+	}
+	for (const e of items.slice(1))
+		link(items[0], e);
+	if (!added.length)
+		throw new Error('所选对象已共用圆心或存在同心关系');
+	return added;
+}
+// 只在创建关系时确定端点配对，避免后续求解过程中交换端点。旧关系仍按原序对应。
+export function symmetricPairs(d, c) {
+	const [a, b] = c.refs;
+	const source = d.entities[a]?.p ?? [a];
+	const target = d.entities[b]?.p ?? [b];
+	// 完整椭圆可以从长轴任一端绘制。必要时用另一端参与对称，不改原有点及引用。
+	if (c.reverseEnds && d.entities[a]?.kind === 'ellipse')
+		return [[source[0], target[0]], [source[1], target[1], target[0]]];
+	const order = c.reverseEnds ? [...target.slice(0, -2), target.at(-1), target.at(-2)] : target;
+	return source.map((p, i) => [p, order[i]]);
 }
 function createRelation(d, type, refs) {
 	const option = applicable(d, refs).find(x => x.type === type);
@@ -381,6 +453,22 @@ function createRelation(d, type, refs) {
 		throw new Error('所选对象不适用于此关系');
 	const ids = option.refs;
 	const c = { type, refs: ids };
+	if (type === 'symmetric' && ['line', 'slot', 'arc', 'arcslot', 'ellipse'].includes(kind(d, ids[0]))) {
+		const [a, b, axis] = ids;
+		const u = unit(vector(d, axis));
+		const chord = id => sub(...ends(d, id).slice(-2));
+		const v = chord(a);
+		const reflected = sub(mul(u, 2 * dot(u, v)), v);
+		const reversed = dot(reflected, chord(b)) < 0;
+		if (['arc', 'arcslot'].includes(kind(d, a))) {
+			// 反射会反转绕行方向。同向弧必须交换两端，否则会把长短弧误判为对称。
+			const sameDirection = !!d.entities[a].cw === !!d.entities[b].cw;
+			if (sameDirection !== reversed)
+				throw new Error('两段弧的绕行方向与端点不匹配，请调整弧段或用镜像生成副本');
+		}
+		if (reversed)
+			c.reverseEnds = true;
+	}
 	if (type === 'fix')
 		c.fixed = fixedState(d, ids[0]);
 	if (type === 'tangent' || type === 'curvature') {
@@ -566,7 +654,53 @@ function variables(d) {
 	}
 	return { vars, index };
 }
-function equations(d, move) {
+// 镜像前后的对应半径等长。同一圆切成若干段时，相邻两段还共用一条半径。
+// 先合并这些已知等长的半径，再逐弧检查两端等距是否已经成立。
+export function derivedArcRules(d) {
+	const arcs = Object.values(d.entities).filter(e => e.kind === 'arc' || e.kind === 'arcslot');
+	const derived = new Set();
+	if (arcs.length < 2)
+		return derived;
+	const links = new Map();
+	for (const c of d.constraints) {
+		if (c.type !== 'symmetric' || c.reference || c.dangling)
+			continue;
+		for (const [source, target, opposite] of symmetricPairs(d, c)) {
+			if (!opposite)
+				links.set(target, { axis: c.refs[2], source });
+		}
+	}
+	const parent = new Map();
+	function root(id) {
+		while (parent.has(id))
+			id = parent.get(id);
+		return id;
+	}
+	function join(a, b) {
+		const from = root(a);
+		const to = root(b);
+		if (from === to)
+			return false;
+		parent.set(from, to);
+		return true;
+	}
+	const radii = arcs.map(({ p: [center, start, end] }) => {
+		const origin = links.get(center);
+		return [start, end].map((point) => {
+			const key = `${center},${point}`;
+			const tip = links.get(point);
+			if (origin && tip && origin.axis === tip.axis)
+				join(key, `${origin.source},${tip.source}`);
+			return key;
+		});
+	});
+	for (const [i, [start, end]] of radii.entries()) {
+		if (!join(start, end))
+			derived.add(arcs[i].id);
+	}
+	return derived;
+}
+function equations(d, move, checkAll = false) {
 	const { vars, index } = variables(d);
 	const groups = [];
 	function group(c, refs, fn, weight = 1) {
@@ -589,8 +723,9 @@ function equations(d, move) {
 		}
 		groups.push({ id: c.id, fn, indices: [...new Set(indexes)], weight });
 	}
+	const derived = checkAll ? null : derivedArcRules(d);
 	for (const e of Object.values(d.entities)) {
-		if (['arc', 'arcslot'].includes(e.kind))
+		if (['arc', 'arcslot'].includes(e.kind) && !derived?.has(e.id))
 			group(e, [e.id], () => deviations(d, { type: 'arcRules', refs: [e.id] }));
 	}
 	for (const c of d.constraints) {
@@ -770,16 +905,29 @@ function components(d) {
 
 // 将自由参数一次投影到所有选中坐标，共用端点只计一次。
 // 未选中的几何仍可能独立移动。
-export function selectionDof(d, ids) {
-	const target = new Set(ids.flatMap(id => [id, ...entityPoints(d.entities[id])]));
+export function selectionDof(d, ids, individual) {
+	const members = id => d.entities[id] ? [id, ...entityPoints(d.entities[id])] : [id];
+	const target = new Set(ids.flatMap(members));
 	const { vars, groups } = equations(d, null);
 	const { basis } = rankOf(linearize(vars, groups, true));
 	const rows = [];
+	const byId = new Map();
 	for (const [i, v] of vars.entries()) {
 		if (!target.has(v.id))
 			continue;
 		const cols = basis.has(i) ? [...basis.get(i)].filter(([k]) => k !== i) : [[i, 1]];
-		rows.push({ cols });
+		const row = { cols };
+		rows.push(row);
+		if (individual) {
+			if (!byId.has(v.id))
+				byId.set(v.id, []);
+			byId.get(v.id).push(row);
+		}
+	}
+	if (individual) {
+		// 每项投影到同一组独立运动，不能把各项自由度相加作为选区总数。
+		for (const id of ids)
+			individual.set(id, rankOf(members(id).flatMap(k => byId.get(k) || [])).rank);
 	}
 	return rankOf(rows).rank;
 }
@@ -904,7 +1052,7 @@ function solveModel(d, move = null, native = null) {
 	if (!native)
 		throw new Error('PlaneGCS 未加载');
 	function verify(doc, stats) {
-		const { vars, groups } = equations(doc, null);
+		const { vars, groups } = equations(doc, null, true);
 		const failed = groups.filter(g => g.fn().some(x => !Number.isFinite(x) || Math.abs(x) > 0.000006));
 		if (failed.length) {
 			const err = new Error(`PlaneGCS 结果与草图约束不符，涉及 ${failed.map(g => g.id).join('、')}`);
@@ -1018,6 +1166,7 @@ function solveNumerically(d, move) {
 export {
 	angleGeometry,
 	applicable,
+	components,
 	createRelation,
 	ctr,
 	dimensionTypes,

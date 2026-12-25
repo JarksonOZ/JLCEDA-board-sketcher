@@ -17,8 +17,9 @@
 #detail .inspector-object:has(+.inspector-layer){border-bottom:0;padding-bottom:0}
 #detail .inspector-layer{padding:3px var(--gutter) 12px;border-bottom:1px solid var(--line)}
 #detail .inspector-layer .field{margin:5px 0 0}
-#detail .inspector-layer .field select{grid-column:2;grid-row:1;background-color:transparent;padding-inline:27px 4px}
-#detail .inspector-layer .layer-symbol{grid-column:2;grid-row:1;margin-left:5px;color:var(--ink);z-index:1;pointer-events:none}
+#detail .inspector-layer .field select{grid-column:2;grid-row:1;background-color:transparent;padding-inline:23px 4px}
+#detail .layer-swatch{margin:0 7px 2px 0}
+#detail .inspector-layer .field>.layer-swatch{grid-column:2;grid-row:1;margin:0 0 0 6px;z-index:1;pointer-events:none}
 #detail .inspector-empty{padding:16px var(--gutter)}
 #detail .section{padding:0 var(--gutter);border-bottom:1px solid var(--line)}
 #detail .section:last-child{border-bottom:0}
@@ -34,6 +35,8 @@
 #detail .inspector-result{display:flex;align-items:center;gap:7px;line-height:24px;font-size:13px}
 #detail .inspector-result .ico{color:var(--muted)}
 #detail .inspector-warning{color:var(--error)}
+#detail .contour-warning{display:grid;gap:6px;padding:12px var(--gutter);line-height:1.55;overflow-wrap:anywhere;border-bottom:1px solid var(--line);font-variant-numeric:tabular-nums}
+#detail .contour-warning .buttons{margin:0}
 
 /* 单位后缀和输入框是同级元素，切换单位时不会把后缀写入输入值。 */
 #detail .field{display:grid;grid-template-columns:minmax(0,var(--label)) minmax(0,1fr);align-items:center;gap:4px;margin:8px 0;font-size:13px;color:var(--muted);line-height:1.4}
@@ -99,6 +102,7 @@
 #detail .mobility{padding:5px var(--gutter) 7px;border-bottom:1px solid var(--line)}
 #detail .motion-head,#detail .motion-target{width:100%;min-height:28px;padding:3px 0;color:var(--sel);font-size:13px;white-space:normal;justify-content:space-between;text-align:left}
 #detail .motion-target{justify-content:flex-start;color:var(--ink)}
+#detail .motion-target small{margin-left:auto;white-space:nowrap;font-size:12px;color:var(--muted)}
 #detail .motion-point{min-height:30px;display:flex;align-items:center;gap:6px;font-size:13px;flex-wrap:wrap}
 #detail .motion-point button:first-child{padding:2px 0;color:var(--ink)}
 #detail .motion-head small,#detail .motion-point small{font-size:12px;color:var(--muted)}
@@ -118,6 +122,7 @@
 @media(hover:none){#detail button.rem{opacity:1;pointer-events:auto}}
 @container inspector (max-width:235px){
 	#inspector .pane-title,#detail{--gutter:11px;--label:36%}
+	#detail .inspector-layer .field{grid-template-columns:auto minmax(0,1fr)}
 	#inspector .inspector-tabs{gap:12px}
 	#detail .inspector-object{gap:5px}
 	#detail .field-unit{padding-right:5px}
@@ -128,8 +133,8 @@
 @container inspector (max-width:195px){
 	#inspector .pane-title,#detail{--gutter:8px}
 	#inspector .inspector-tabs{gap:8px}
-	#detail .field{grid-template-columns:minmax(0,1fr);gap:3px}
-	#detail .inspector-layer .field select,#detail .inspector-layer .layer-symbol{grid-column:1;grid-row:2}
+	#detail .field,#detail .inspector-layer .field{grid-template-columns:minmax(0,1fr);gap:3px}
+	#detail .inspector-layer .field select,#detail .inspector-layer .field>.layer-swatch{grid-column:1;grid-row:2}
 	#detail .inspector-object small{display:none}
 	#detail .inspector-object button.rem{margin-left:auto}
 	#detail .item>button:first-child{gap:4px}

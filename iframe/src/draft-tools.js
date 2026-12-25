@@ -1,5 +1,5 @@
 import { drawEntity, erase, prune, transform } from './commands.js';
-import { add, chains, circle3, curvePieces, dir, dist, entity, entityPoints, mix, nearLine, outlines, point, polar, rule, sub, xy } from './geometry.js';
+import { add, chains, circle3, curvePieces, dir, dist, edgeStyle, entity, entityPoints, mix, nearLine, outlines, point, polar, replaceEdgeMembers, rule, sub, xy } from './geometry.js';
 import { applicable, createRelation, dimensionTypes, measure } from './solver.js';
 import { outlineText } from './text-layout.js';
 
@@ -262,9 +262,10 @@ export function dissolveGeometry(d, ids) {
 	};
 	for (const id of ids) {
 		const groups = scene.filter(group => group.id === id);
+		const start = results.length;
 		for (const group of groups) {
 			const e = group.e;
-			const opts = { layer: e.layer || 'board', construction: e.construction };
+			const opts = edgeStyle(e);
 			const pieces = e.kind !== 'text'
 				? group.pieces
 				: outlineText(d, group).flat(1).flatMap(ring =>
@@ -280,6 +281,7 @@ export function dissolveGeometry(d, ids) {
 		}
 		if (results.length > 8000)
 			throw new Error('解散后的实体数量超出上限');
+		replaceEdgeMembers(d, [id], results.slice(start));
 	}
 	if (!results.length)
 		throw new Error('请选择文字轮廓、偏移或阵列');

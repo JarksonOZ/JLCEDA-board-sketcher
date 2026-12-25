@@ -122,6 +122,31 @@ test('An enlarged internal slot cannot silently become the new outer contour', (
 	assert.equal(pcbOutputs(d).find(o => o.kind === 'outline').segments[0].owner, initial);
 });
 
+test('ORBIT 12 回读孔心舍入后仍识别六孔阵列，单孔偏移和缺孔时不合并', () => {
+	for (const step of [0.0001 * 0.0254, 0.00001]) {
+		const d = blank();
+		d.pcbOutline = '[]';
+		circle(d, xy(0, 0), 45);
+		circle(d, xy(0, 0), 11);
+		const round = v => Math.round(v / step) * step;
+		const ids = Array.from({ length: 6 }, (_, i) => {
+			const p = polar(i * TAU / 6, 16);
+			return circle(d, xy(round(p.x), round(p.y)), 1.6);
+		});
+		const original = copy(d);
+		const ring = featureCandidates(d).find(f => f.kind === 'circular');
+		assert.equal(ring?.params.count, 6);
+		assert.ok(close(ring.params.pitchDiameter, 32));
+		const { candidate } = preview(d, [ring], [edit(ring, { count: 8, pitchDiameter: 34 })]);
+		assert.equal(candidate.patterns[0].n, 8);
+		assert.deepEqual(d, original);
+		d.points[d.entities[ids[2]].p[0]].x += 0.00001;
+		assert.ok(!featureCandidates(d).some(f => f.kind === 'circular'));
+		delete d.entities[ids[2]];
+		assert.ok(!featureCandidates(d).some(f => f.kind === 'circular'));
+	}
+});
+
 test('Rereading a ring and two mounting holes of the same diameter keeps the groups separate', () => {
 	const d = plate();
 	for (const e of Object.values(d.entities)) {

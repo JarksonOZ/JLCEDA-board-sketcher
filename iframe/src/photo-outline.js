@@ -1,6 +1,6 @@
-import { add, dist, dot, edgeAt, intersections, L, mix, mul, nearestPiece, perp, sub, unit, xy } from './geometry.js';
+import { A, add, C, dist, dot, edgeAt, intersections, L, mix, mul, nearestPiece, perp, sub, TAU, unit, xy } from './geometry.js';
 import { boardColor } from './photo-color.js';
-import { fitPictureContour } from './picture-fit.js';
+import { circleEstimate, fitPictureContour } from './picture-fit.js';
 import { tracePicture } from './picture-outline.js';
 import { classifyContours } from './topology.js';
 
@@ -54,6 +54,139 @@ export function photoBoundary(image, { gap = 1 } = {}) {
 
 const median = values => values.sort((a, b) => a - b)[Math.floor(values.length / 2)];
 
+// 黑板在灰底上常混入插座和阴影。逐次排除远离圆周的点，检查圆弧是否覆盖各方向。
+// 只估计外圆，不根据已有的环孔补齐缺孔。
+function roundPhoto(image, points) {
+	let sample = points;
+	const sectors = 36;
+	for (let pass = 0; pass < 4; pass++) {
+		const fit = circleEstimate(sample);
+		if (!fit || fit.r < 20)
+			return;
+		const { center, r } = fit;
+		const margin = Math.max(2, r * 0.018);
+		const residuals = points.map(p => Math.abs(dist(p, center) - r));
+		const bound = pass < 3 ? Math.max(margin, median([...residuals]) * 2) : margin;
+		sample = points.filter((_, i) => residuals[i] <= bound);
+		if (sample.length < points.length * (pass < 3 ? 0.55 : 0.8))
+			return;
+		if (pass === 3) {
+			const bins = new Set(sample.map(p => Math.floor(Math.atan2(p.y - center.y, p.x - center.x) * sectors / TAU)));
+			const error = residuals.reduce((a, b) => Math.max(a, b), 0);
+			if (bins.size < sectors * 0.85 || error >= r * 0.25)
+				return;
+			// 从凹陷向外沿半径取样。若圆内外连续露出同一底色，保留真实豁口。
+			const { width, height, data } = image;
+			let clear = 0;
+			let recessed = 0;
+			for (const p of points) {
+				const length = dist(p, center);
+				if (length > r - 2 * margin)
+					continue;
+				recessed++;
+				const ray = mul(sub(p, center), 1 / length);
+				const at = (t) => {
+					const x = Math.floor(center.x + t * ray.x);
+					return x >= 0 && x < width ? 4 * (x + width * Math.floor(height - center.y - t * ray.y)) : -1;
+				};
+				const outside = at(r + margin);
+				if (similarPixels(data, at(r - margin), outside) && similarPixels(data, at((length + r) / 2), outside))
+					clear++;
+			}
+			if (clear < Math.max(5, r * 0.06, recessed * 0.5))
+				return { segments: [C(center, r)], error, uncertain: true };
+		}
+	}
+}
+
+function similarPixels(data, a, b) {
+	if (a < 0 || b < 0 || a >= data.length || b >= data.length)
+		return false;
+	for (let c = 0; c < 4; c++) {
+		if (Math.abs(data[a + c] - data[b + c]) > 22)
+			return false;
+	}
+	return true;
+}
+
+// 用户选择按直边补齐后，只有四条校正线都能在图上找到边缘，且接近实际板面范围，
+// 才把校正四角当作直边的延长交点。板内的校准孔或元件不能直接当作外框。
+function calibratedBox(image, points) {
+	const { width, height, data, referenceOrigin, referenceWidth: w, referenceHeight: h } = image;
+	if (!referenceOrigin || Math.min(w, h) < 40)
+		return;
+	const { x, y } = referenceOrigin;
+	const size = Math.min(w, h);
+	const corners = [xy(x, y), xy(x + w, y), xy(x + w, y + h), xy(x, y + h)];
+	const radii = [];
+	for (let i = 0; i < 4; i++) {
+		const p = corners[i];
+		const key = i % 2 ? 'x' : 'y';
+		const direction = i === 0 || i === 3 ? 1 : -1;
+		const origin = Math.round(p[key]);
+		const vertical = key === 'x';
+		const stride = vertical ? 1 : width;
+		const from = Math.round(vertical ? y : x);
+		const length = Math.round(vertical ? h : w);
+		if (origin < 5 || origin + 5 >= (vertical ? width : height) || from < 0 || from + length > (vertical ? height : width))
+			return;
+		const edge = points.reduce((m, q) => Math.min(m, (q[key] - origin) * direction), Infinity);
+		if (edge < -size * 0.16 || edge > size * 0.025)
+			return;
+		let support = 0;
+		let gap = 0;
+		for (let t = from; t < from + length; t++) {
+			const j = (vertical ? origin + width * t : t + width * origin) * 4;
+			const outside = (vertical ? width * t : t) + (direction < 0 ? (vertical ? width - 1 : height - 1) * stride : 0);
+			// 直边内侧连续一段仍与板外底色一致，可能是通向板外的真实缺口。
+			const clear = offset => similarPixels(data, j + 4 * direction * stride * offset, 4 * outside);
+			gap = clear(3) && clear(Math.ceil(size * 0.05)) ? gap + 1 : 0;
+			if (gap > Math.max(6, size * 0.04))
+				return;
+			for (let k = j; k < j + 3; k++) {
+				const contrast = data[k - stride * 12] + data[k - stride * 16] - data[k + stride * 12] - data[k + stride * 16];
+				if (Math.abs(contrast) > 40) {
+					support++;
+					break;
+				}
+			}
+		}
+		if (support < length * 0.32)
+			return;
+		// 根据圆角附近的实际轮廓沿两条直边估算切点，忽略明显来自板厚或遮挡的离群点。
+		const values = [];
+		for (const q of points) {
+			const u = (q.x - p.x) * (i === 0 || i === 3 ? 1 : -1);
+			const v = (q.y - p.y) * (i < 2 ? 1 : -1);
+			if (Math.hypot(u, v) <= 4) {
+				values.push(0);
+				break;
+			}
+			if (u > 0 && v > 0 && u < 2.5 * v && v < 2.5 * u && u + v < size * 0.2)
+				values.push(u + v + Math.sqrt(2 * u * v));
+		}
+		if (values.length)
+			radii.push(values[0] === 0 ? 0 : median(values.sort((a, b) => a - b).slice(0, 7)));
+	}
+	if (radii.length < 3)
+		return;
+	radii.sort((a, b) => a - b);
+	const r = radii.length === 4 ? (radii[1] + radii[2]) / 2 : radii[1];
+	if (r > size * 0.25 || radii.filter(v => Math.abs(v - r) <= Math.max(4, r * 0.4)).length < radii.length - 1)
+		return;
+	const vertices = corners.map(({ x, y }) => xy(x, height - y));
+	const segments = [];
+	for (const [i, a] of vertices.entries()) {
+		const b = vertices[(i + 1) % 4];
+		const prev = mul(unit(sub(vertices.at(i - 1), a)), r);
+		const next = mul(unit(sub(b, a)), r);
+		if (r)
+			segments.push(A(add(a, prev), add(a, next), add(add(a, prev), next), -Math.PI / 2));
+		segments.push(L(add(a, next), sub(b, next)));
+	}
+	return { segments, error: Math.max(...radii.map(v => Math.abs(v - r))), uncertain: true };
+}
+
 // 遮挡会让两段同侧板边之间出现长凹口。检查凹口中是否有连续深色器件，
 // 只用深色带的内沿估计台阶，不把板外的灰影并入板材。
 function occlusion(image, mask, points, key, sign, edge) {
@@ -90,10 +223,10 @@ function occlusion(image, mask, points, key, sign, edge) {
 		const b = points[end];
 		const from = Math.round(Math.min(a[along], b[along]));
 		const to = Math.round(Math.max(a[along], b[along]));
-		if (to - from < Math.max(16, span * 0.32))
+		if (to - from < Math.max(16, span * (edge === 'flat' ? 0.05 : 0.32)))
 			continue;
 		const part = end > start ? points.slice(start, end) : points.slice(start).concat(points.slice(0, end));
-		if (part.some(p => (p[key] - origin) * sign > span * 0.2))
+		if (part.some(p => (p[key] - origin) * sign > span * (edge === 'flat' ? 0.25 : 0.2)))
 			continue;
 		const base = Math.round(origin);
 		const depth = Math.round(median(part.map(p => (p[key] - base) * sign)));
@@ -101,7 +234,7 @@ function occlusion(image, mask, points, key, sign, edge) {
 			continue;
 		const columns = new Uint16Array(depth);
 		const rows = [];
-		const sample = Math.ceil(depth * 0.75);
+		const sample = edge === 'flat' ? Math.min(6, depth) : Math.ceil(depth * 0.75);
 		for (let t = from; t < to; t++) {
 			const outside = at(sign > 0 ? 0 : limit - 1, t) * 4;
 			const cutoff = (data[outside + 3] < 128 ? 255 : brightness(outside)) * 0.53;
@@ -259,7 +392,8 @@ function straightSides(points, raw, tolerance, rectified) {
 // 像素锯齿会让长边微斜，也会把 U 槽半圆的切点推到槽底。
 // 仅修正接近水平、竖直的直边以及有平行侧壁的凹弧，且复查全轮廓误差与闭合性。
 function fitPhoto(points, tolerance, rectified = false) {
-	const raw = fitPictureContour(points, tolerance);
+	// 照片板边会带有锯齿。手动调大拟合容差时，仍以最大偏差限制圆角矩形。
+	const raw = fitPictureContour(points, tolerance, Math.min(1.5, Math.max(0.65, tolerance / 3)));
 	const count = raw.segments.length;
 	if (count < 4 || count * points.length > 600000)
 		return raw;
@@ -330,21 +464,39 @@ export function photoOutline(image, options = {}) {
 	// 暗部色差很小，压缩和板厚阴影易将直边切成短线段。手动容差始终优先。
 	const tolerance = options.tolerance ?? (dark ? Math.min(8, Math.max(1.5, Math.min(image.width, image.height) * 0.0075)) : 1.5);
 	if (options.edge !== 'raw') {
+		if (hue === null && options.tolerance == null) {
+			const circle = roundPhoto(image, points.map(flip));
+			if (circle)
+				return { outer: circle, inferred: circle.segments, mask, hue, dark };
+		}
 		if (options.rectified) {
+			if (options.edge === 'flat') {
+				const box = calibratedBox(image, points);
+				if (box)
+					return { outer: box, inferred: box.segments, mask, hue, dark };
+			}
 			const step = stepBoard(points.map(flip), tolerance, Math.min(image.width, image.height));
 			if (step)
 				return { ...step, mask, hue, dark };
 		}
+		let repaired = points;
+		const patches = [];
 		for (const key of ['x', 'y']) {
 			for (const sign of [1, -1]) {
-				const repair = occlusion(image, mask, points, key, sign, options.edge);
-				if (!repair)
-					continue;
-				const outer = fitPhoto(repair.points.map(flip), tolerance);
-				const inferred = repair.patch.slice(1).map((p, i) => L(flip(repair.patch[i]), flip(p)));
-				return { outer, inferred, mask, hue, dark };
+				// 同侧可能同时有多个不同的接插件。手选直边时依次处理各段遮挡。
+				for (let i = 0; i < 8; i++) {
+					const repair = occlusion(image, mask, repaired, key, sign, options.edge);
+					if (!repair)
+						break;
+					repaired = repair.points;
+					patches.push(...repair.patch.slice(1).map((p, i) => L(flip(repair.patch[i]), flip(p))));
+					if (options.edge !== 'flat')
+						return { outer: fitPhoto(repaired.map(flip), tolerance), inferred: patches, mask, hue, dark };
+				}
 			}
 		}
+		if (patches.length)
+			return { outer: fitPhoto(repaired.map(flip), tolerance), inferred: patches, mask, hue, dark };
 	}
 	const outline = points.map(flip);
 	let outer = options.edge === 'raw' ? fitPictureContour(outline, tolerance) : fitPhoto(outline, tolerance, options.rectified);

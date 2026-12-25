@@ -2,7 +2,7 @@ import { A, add, C, cross, dist, dot, EPS, L, mix, mul, nearestPiece, nearLine, 
 import { classifyContours } from './topology.js';
 
 // 先减去质心再拟合整圆，降低坐标远离原点时的舍入误差。
-function wholeCircle(points, tolerance, area) {
+export function circleEstimate(points) {
 	const mean = mul(points.reduce(add), 1 / points.length);
 	let xx = 0;
 	let xySum = 0;
@@ -23,6 +23,14 @@ function wholeCircle(points, tolerance, area) {
 	const center = add(mean, xy((rx * yy - ry * xySum) / det, (ry * xx - rx * xySum) / det));
 	const radii = points.map(p => dist(p, center));
 	const r = radii.reduce((s, v) => s + v, 0) / points.length;
+	return { center, radii, r };
+}
+
+function wholeCircle(points, tolerance, area) {
+	const fit = circleEstimate(points);
+	if (!fit)
+		return;
+	const { center, radii, r } = fit;
 	if (r < 1 || Math.abs(area / (Math.PI * r ** 2) - 1) > 0.12)
 		return;
 	const error = residual(radii.map(v => Math.abs(v - r)), Math.min(tolerance, 0.45 * r), 0.46 + r * 0.002);
@@ -119,7 +127,7 @@ function cornerRadius(points, corner) {
 	return nearby[Math.floor(nearby.length / 2)] ?? nearest / (2 - Math.SQRT2);
 }
 
-function roundedBox(points, u, tolerance, area) {
+function roundedBox(points, u, tolerance, area, noise) {
 	const { w, h, world, local } = frame(points, u);
 	if (Math.min(w, h) < 2 || area < 0.72 * w * h)
 		return;
@@ -164,7 +172,7 @@ function roundedBox(points, u, tolerance, area) {
 		}
 	}
 	const errors = points.map(p => result.reduce((best, edge) => Math.min(best, dist(p, nearestPiece(edge, p))), Infinity));
-	const error = residual(errors, tolerance, 0.65);
+	const error = residual(errors, tolerance, noise);
 	if (error !== undefined)
 		return { segments: result, error };
 }
@@ -240,7 +248,7 @@ function piecewise(ring, knots, tolerance) {
 	return { segments, error };
 }
 
-export function fitPictureContour(points, tolerance = 1.5) {
+export function fitPictureContour(points, tolerance = 1.5, boxNoise = 0.65) {
 	if (!Array.isArray(points) || points.length < 3 || points.length > 65536 || !points.every(p => Number.isFinite(p?.x) && Number.isFinite(p?.y)))
 		throw new Error('轮廓点无效或过多，请更换清晰的图片');
 	if (!(Number.isFinite(tolerance) && tolerance > 0))
@@ -259,7 +267,7 @@ export function fitPictureContour(points, tolerance = 1.5) {
 	const margin = Math.floor(longest.length / 5);
 	const axes = [principal(longest.slice(margin, longest.length - margin)), principal(points), xy(1, 0)];
 	for (const u of axes) {
-		const box = roundedBox(points, u, tolerance, area);
+		const box = roundedBox(points, u, tolerance, area, boxNoise);
 		if (box)
 			return signed > 0 ? box : { ...box, segments: box.segments.reverse().map(reverse) };
 	}

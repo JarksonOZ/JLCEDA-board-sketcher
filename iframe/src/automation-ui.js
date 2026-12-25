@@ -1,6 +1,6 @@
 import { layers } from './pcb-layers.js';
 import { boardComparison } from './placement-summary.js';
-import { fieldLabels, fieldUnit } from './reconstruction.js';
+import { fieldLabel, fieldUnit } from './reconstruction.js';
 import { sheetName } from './sheets.js';
 
 const $ = id => document.getElementById(id);
@@ -117,9 +117,9 @@ export function reviewAutomation(item, decide) {
 	row(summary.createdSheet ? '新建草图' : '目标草图', sheetName(candidate));
 	row('修改数量', `新增 ${summary.added.length} · 修改 ${summary.changed.length} · 移除 ${summary.removed.length}`);
 	for (const f of summary.featureChanges || []) {
-		const label = { circular: '圆周阵列', linear: '线性阵列', equal: '同径孔组', fillet: '圆角', slot: '直槽', arcslot: '圆弧槽', symmetry: '对称' }[f.kind];
+		const label = { circular: '圆周阵列', linear: '线性阵列', slotCircular: '直槽圆周阵列', slotLinear: '直槽线性阵列', equal: '同径孔组', fillet: '圆角', slot: '直槽', arcslot: '圆弧槽', symmetry: '对称' }[f.kind];
 		const fields = Object.entries(f.after).filter(([key, value]) => Math.abs(value - f.before[key]) > 0.000005);
-		const text = fields.map(([key, value]) => `${fieldLabels[key]} ${+f.before[key].toFixed(5)} → ${+value.toFixed(5)} ${fieldUnit(key)}`).join('，');
+		const text = fields.map(([key, value]) => `${fieldLabel(f, key)} ${+f.before[key].toFixed(5)} → ${+value.toFixed(5)} ${fieldUnit(key)}`.trimEnd()).join('，');
 		row((f.rebuilt ? '重建' : '修改') + label, text || '保持原有几何');
 	}
 	for (const t of summary.transforms || []) {

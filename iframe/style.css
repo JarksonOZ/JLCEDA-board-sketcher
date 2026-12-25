@@ -42,6 +42,8 @@ body{font-family:"Microsoft YaHei UI","Microsoft YaHei","Segoe UI",sans-serif}
 .theme-pair [aria-pressed=true]{display:none}
 .ctx{display:flex;align-items:center;gap:3px;flex:none}
 .ctx .tag{font-size:12px;color:var(--muted)}
+.layer-swatch{display:inline-block;vertical-align:middle;flex:none;width:11px;height:11px;border-radius:2px;background:var(--edge);box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--ink) 25%,transparent)}
+#drawLayerSwatch{margin-left:6px}
 .ctx select{height:29px;min-width:78px;max-width:10em;background-color:var(--shell);border:1px solid transparent;padding:0 6px;border-radius:4px}
 .ctx select:hover{background-color:var(--hover)}
 .ctx .sep,.head>.sep{margin:0 6px}
@@ -314,7 +316,8 @@ input[type=checkbox]{accent-color:var(--sel)}
 .feature-library .tabs{flex:none;justify-content:space-around;padding:0 6px;gap:4px;font-size:12px;font-weight:600}
 #featureRows,#featureEditor{overflow:auto;min-height:0;scrollbar-width:thin}
 #featureRows{padding:7px;flex:1}
-#featureRows p{margin:20px 5px;font-size:12px;color:var(--muted)}
+#featureRows p{margin:20px 5px 10px;font-size:12px;color:var(--muted)}
+#featureRows>.standard{margin-inline:5px;font-size:12px;color:var(--sel)}
 .feature-row{display:flex;align-items:center;gap:4px;min-height:39px;padding:1px 7px;border-radius:4px}
 .feature-row button{flex:1;justify-content:flex-start;min-width:0;height:35px;padding:0 3px;font-size:13px}
 .feature-row button span{overflow:hidden;text-overflow:ellipsis}
@@ -499,7 +502,7 @@ input[type=checkbox]{accent-color:var(--sel)}
  .head,.bar{gap:3px;padding-inline:6px}
  .ctx .tag,.head>.sep,.status .zoom{display:none}
  .head .ghost-icon,.theme-pair button{width:25px}
- .ctx select{min-width:70px;max-width:7.5em}
+ .ctx select{min-width:70px;max-width:8.5em}
  .badge{max-width:18vw}
  .status .coords{flex-basis:25ch}
 }

@@ -43,7 +43,8 @@ function innerEdge({ width, data }, x, y, outer, dx, dy) {
 function fitBore(image, x, y, outer) {
 	const index = 4 * (Math.floor(y) * image.width + Math.floor(x));
 	const rgb = image.data.subarray(index, index + 3);
-	if (image.data[index + 3] < 128 || Math.min(...rgb) < 95 || Math.max(...rgb) - Math.min(...rgb) > 40)
+	const shadow = Math.min(...rgb) < 95;
+	if (image.data[index + 3] < 128 || Math.max(...rgb) - Math.min(...rgb) > 40)
 		return;
 	const rays = [];
 	const count = 48;
@@ -86,7 +87,7 @@ function fitBore(image, x, y, outer) {
 		if (pass === 4) {
 			const error = Math.sqrt(squared / n);
 			if (error < Math.max(0.6, 0.11 * r) && Math.hypot(sx, sy) < outer * 0.25)
-				return { x: x + sx, y: y + sy, r, error, uncertain: r < 4 || error > Math.max(0.55, r * 0.095) || n < count * 0.875 };
+				return { x: x + sx, y: y + sy, r, error, uncertain: shadow || r < 4 || error > Math.max(0.55, r * 0.095) || n < count * 0.875 };
 			return;
 		}
 		sx += 2 * sumX / n;

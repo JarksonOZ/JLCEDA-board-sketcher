@@ -1,6 +1,6 @@
 import { Algorithm, GcsWrapper, init_planegcs_module, InternalAlignmentType, SolveStatus } from '@salusoft89/planegcs';
 import { add, dir, dist, entityPoints, mix, mul, norm, sub, sweep, wrap } from './geometry.js';
-import { lineGapNeedsParallel, sharedTangentPoint } from './solver.js';
+import { derivedArcRules, lineGapNeedsParallel, sharedTangentPoint, symmetricPairs } from './solver.js';
 
 let loadPromise = null;
 async function loadNative(host) {
@@ -28,7 +28,50 @@ async function loadNative(host) {
 	return loadPromise;
 }
 
+// 只依据约束或实际共用的轴端点去重，不能把恰好水平、竖直或落在轴上的点当作已锁定。
+function symmetryRows(d, c) {
+	const [a, b, axis] = c.refs;
+	const pairs = symmetricPairs(d, c);
+	const onAxis = new Set(d.entities[axis].p);
+	const directions = new Map();
+	if (!c.inferred || pairs.length > 1) {
+		for (const rel of d.constraints) {
+			if (rel.dangling || rel.reference)
+				continue;
+			const [id, ...targets] = rel.refs;
+			if (['coincident', 'midpoint', 'intersection'].includes(rel.type) && targets.includes(axis))
+				onAxis.add(id);
+			if (targets.length || d.entities[id]?.kind !== 'line')
+				continue;
+			if (rel.type === 'horizontal' || rel.type === 'vertical')
+				directions.set(id, rel.type);
+			if (rel.type === 'fix') {
+				const [p, q] = rel.fixed.pts;
+				if (p.x === q.x)
+					directions.set(id, 'vertical');
+				if (p.y === q.y)
+					directions.set(id, 'horizontal');
+			}
+		}
+	}
+	// 两线同向且轴向也已确定时，一组端点的法向或中点条件可由另一组直接推出。
+	const rows = pairs.map(([p, q, opposite]) => ({
+		p,
+		q,
+		opposite,
+		midpoint: !!opposite || !onAxis.has(p) || !onAxis.has(q),
+		normal: !!opposite || p !== q,
+	}));
+	if (directions.has(axis) && directions.has(a) && directions.get(a) === directions.get(b)) {
+		const field = directions.get(a) === directions.get(axis) ? 'midpoint' : 'normal';
+		rows[0][field] = rows[0][field] && rows[1][field];
+		rows[1][field] = false;
+	}
+	return rows;
+}
+
 function nativeSolve(d, m, move = null) {
+	const derived = derivedArcRules(d);
 	const primitives = Object.entries(d.points).map(([id, p]) => ({ id, type: 'point', ...p, fixed: id === 'O' }));
 	const relations = [];
 	const origins = new Map();
@@ -71,7 +114,15 @@ function nativeSolve(d, m, move = null) {
 			const last = e.cw ? b : c;
 			const ang = id => dir(sub(d.points[id], d.points[a]));
 			primitives.push({ id: e.id, type: 'arc', c_id: a, start_id: first, end_id: last, start_angle: ang(first), end_angle: ang(last), radius: dist(d.points[a], d.points[b]) });
-			addRule(`${e.id}-arc`, 'arc_rules', { a_id: e.id }, e.id);
+			if (derived.has(e.id)) {
+				// 只略去已有保证的末端等距方程。保留半径与起止角供尺寸、相切及弧长约束使用。
+				addRule(`${e.id}-radius`, 'p2p_distance', { p1_id: a, p2_id: first, distance: { o_id: e.id, prop: 'radius' } }, e.id);
+				for (const [prop, p] of [['start_angle', first], ['end_angle', last]])
+					addRule(`${e.id}-${prop}`, 'p2p_angle', { p1_id: a, p2_id: p, angle: { o_id: e.id, prop } }, e.id);
+			}
+			else {
+				addRule(`${e.id}-arc`, 'arc_rules', { a_id: e.id }, e.id);
+			}
 		}
 	}
 	function onCurve(owner, id, p, e) {
@@ -166,11 +217,23 @@ function nativeSolve(d, m, move = null) {
 			case 'centerPair':case 'midpoint':
 				push('p2p_symmetric_ppp', { p1_id: c.type === 'centerPair' ? pb : f.p[0], p2_id: c.type === 'centerPair' ? pointId(h) : f.p[1], p_id: pa });
 				break;
-			case 'concentric':case 'coradial':
-				samePoint(pa, pb);
-				if (c.type === 'coradial')
-					equalRadius();
+			case 'concentric':case 'coradial': {
+				// 共弦两弧的圆心都在弦中垂线上。再让一个圆心落在另一弧的半径上，
+				// 交点就唯一确定了。直接重合 X、Y 会多出一条冗余方程。
+				if (e.kind === 'arc' && f.kind === 'arc' && e.p.slice(1).every(p => f.p.slice(1).includes(p))) {
+					if (pa !== pb) {
+						const radius = `${id}-chord-radius`;
+						primitives.push({ id: radius, type: 'line', p1_id: pb, p2_id: f.p[1] });
+						push('point_on_line_pl', { p_id: pa, l_id: radius });
+					}
+				}
+				else {
+					samePoint(pa, pb);
+					if (c.type === 'coradial')
+						equalRadius();
+				}
 				break;
+			}
 			case 'parallel':case 'perpendicular':
 				push(c.type === 'parallel' ? 'parallel' : 'perpendicular_ll', { l1_id: a, l2_id: b });
 				break;
@@ -187,16 +250,18 @@ function nativeSolve(d, m, move = null) {
 					equalRadius();
 				break;
 			case 'symmetric':
-				for (const [i, p] of (e?.p ?? [a]).entries()) {
-					const q = (f?.p ?? [b])[i];
-					if (p === q) {
-						push('point_on_line_pl', { p_id: p, l_id: h }, `p${i}`);
+				for (const [i, { p, q: target, opposite, midpoint, normal }] of symmetryRows(d, c).entries()) {
+					const [a, b] = d.entities[h].p;
+					const q = opposite ? `${id}-opposite` : target;
+					const other = opposite ? mix(d.points[target], d.points[opposite], 2) : d.points[target];
+					if (opposite) {
+						primitives.push({ id: q, type: 'point', ...other });
+						push('p2p_symmetric_ppp', { p1_id: q, p2_id: target, p_id: opposite }, '-major');
 					}
-					else {
+					if (normal) {
 						// 将向量 q − p 旋转 90° 后约束其与镜像轴平行，这种写法也适用于 p 和 q 坐标重合时。
-						const [a, b] = d.entities[h].p;
 						const base = d.points[a];
-						const delta = sub(d.points[q], d.points[p]);
+						const delta = sub(other, d.points[p]);
 						const helper = `${id}-projection${i}`;
 						const dx = `${helper}-dx`;
 						const dy = `${helper}-dy`;
@@ -209,7 +274,12 @@ function nativeSolve(d, m, move = null) {
 						diff(helper, a, 'x', dy, 'c');
 						diff(a, helper, 'y', dx, 'd');
 						push('point_on_line_pl', { p_id: helper, l_id: h }, `${helper}l`);
-						push('midpoint_on_line_pppp', { l1p1_id: p, l1p2_id: q, l2p1_id: a, l2p2_id: b }, `${helper}m`);
+					}
+					if (midpoint) {
+						if (p === q)
+							push('point_on_line_pl', { p_id: p, l_id: h }, `p${i}`);
+						else
+							push('midpoint_on_line_pppp', { l1p1_id: p, l1p2_id: q, l2p1_id: a, l2p2_id: b }, `m${i}`);
 					}
 				}
 				if (e?.r !== undefined)

@@ -78,7 +78,7 @@ function mirroredLines(d, ids, k) {
 // 只给未受约束的完整连通图形添加对称关系。
 // 若其中有圆弧、共用的构造点或已有尺寸，则跳过整个轮廓。
 function freeLines(d) {
-	const busy = new Set(['O', ...d.constraints.flatMap(c => c.refs)]);
+	const busy = new Set(['O', ...d.constraints.flatMap(c => c.pcbInferred && c.refs.every(id => d.entities[id]?.kind === 'line') ? [] : c.refs)]);
 	for (const binding of d.pcbEdits || [])
 		binding.members.forEach(id => busy.add(id));
 	for (const g of [...d.patterns, ...(d.groups || [])]) {
@@ -198,6 +198,8 @@ export function rebuildSymmetry(d, candidate) {
 	if (!found || found.k !== candidate.k || found.ids.join() !== candidate.ids.join())
 		throw new Error('对称对象已变化，请重新识别');
 	const { k, ids, params, layer, pairs, driver } = found;
+	// 由对称关系接管轮廓方向，避免同一水平或竖直条件被重复求解。
+	d.constraints = d.constraints.filter(c => !c.pcbInferred || !c.refs.every(ref => ids.includes(ref)));
 	const axis = params[axisField(k)];
 	const cross = pairs.flat().map(id => d.points[id][other(k)]);
 	const padding = (params.diameter || 0) / 2 + 3;

@@ -62,10 +62,12 @@ import {
 } from './geometry.js';
 import { bindMouseGestures } from './gestures.js';
 import { decodeSource, openHost } from './host.js';
-import { relationTools, renderPanel, setSectionOpen } from './inspector.js';
+import { inferPCBRelations } from './import-relations.js';
+import { refName, relationTools, renderPanel, setSectionOpen } from './inspector.js';
+import { layerRole } from './layer-colors.js';
 import { loadNative } from './native.js';
 import { drawNumericEntity, numericDrawingFields, numericFamilies } from './numeric-drawing.js';
-import { layers, pcbOutputs, textLayer } from './pcb-layers.js';
+import { layerLabel, layers, pcbOutputs, readLayerName, textLayer } from './pcb-layers.js';
 import { openPictureTrace } from './picture-dialog.js';
 import { newTraceSheet } from './picture-trace.js';
 import { placementSummary } from './placement-summary.js';
@@ -94,6 +96,7 @@ import { calibratePicture, dragPicture, pictureContains, pictureCorners } from '
 import { transformSketch } from './sketch-transform.js';
 import { nearestSketchPoint, pointSnapPixels, snapCandidates, snapLabel } from './snaps.js';
 import {
+	addConcentricGroup,
 	angleGeometry,
 	createRelation,
 	ctr,
@@ -106,6 +109,7 @@ import {
 	rad,
 	radians,
 	relationNames,
+	selectionDof,
 	setDimensionValue,
 	smartDimensionType,
 	solveModel,
@@ -162,6 +166,7 @@ let snapMark = null;
 let pointerRaw = null;
 let overDimension = false;
 let dimensionCurves;
+let dimensionPoints;
 let referenceCache;
 let pcbReference;
 let referenceSheet;
@@ -200,6 +205,14 @@ const entered = (value, type = 'length', u = w.d.unit) => readParameter(value, u
 const mm = k => readParameter(w.f[k], w.d.unit, 'length', w.f.entered?.[k] ? ui.prefs.dimensionDecimals : null);
 const angle = k => readParameter(w.f[k], w.d.unit, 'angle', w.f.entered?.[k] ? ui.prefs.dimensionDecimals : null);
 const selectedEntities = () => w.sel.filter(id => w.d.entities[id]);
+function pickedMirrorAxis() {
+	if (w.tool !== 'mirror')
+		return null;
+	const ids = selectedEntities();
+	const guides = ids.filter(id => w.d.entities[id].kind === 'line' && w.d.entities[id].construction);
+	const axis = w.f.axis || (guides.length === 1 ? guides[0] : ids.length > 1 ? ids.at(-1) : null);
+	return w.d.entities[axis]?.kind === 'line' ? axis : null;
+}
 const geometryRefs = () => w.sel.filter(id => w.d.entities[id] || w.d.points[id]);
 const transforming = () => w.tool === 'rotate' || w.tool === 'scale';
 const transformRefs = () => w.sel.filter(id => w.d.entities[id] || w.d.points[id] || w.d.patterns.some(k => k.id === id));
@@ -317,6 +330,37 @@ function logFailure(error) {
 	catch { /* 记录日志失败时仍须保留原始错误。 */ }
 	fail(error);
 }
+function geometryDetails(error) {
+	const ids = new Set(error.ids.filter(Boolean));
+	for (const e of Object.values(w.d.entities)) {
+		if (e.p.some(id => ids.has(id)))
+			ids.add(e.id);
+	}
+	const issue = { ids: [...ids], at: error.at, message: error.message };
+	if (!error.contact)
+		return issue;
+	const first = w.d.entities[error.ids[0]];
+	const layer = first ? layerLabel(first.layer || 'board', first.pcbLayerId) : '轮廓';
+	const type = { cross: '交叉', touch: '相切或端点接触', overlap: '重叠' }[error.contact.kind];
+	const pair = error.similarContours;
+	issue.title = `${layer} · ${pair ? '疑似重复轮廓' : type}`;
+	issue.detail = error.ids.map(id => refName(w.d, id)).join(' 与 ') + (pair ? ` ${type}` : '');
+	issue.message = `${issue.title}，${issue.detail}，X ${val(issue.at.x)}，Y ${val(issue.at.y)} ${w.d.unit}`;
+	// 阵列实例、共用实体不能作为两条独立闭环交给删除命令。
+	if (pair && pair.flat().every(id => w.d.entities[id]) && !pair[0].some(id => pair[1].includes(id)))
+		issue.contours = pair.slice().sort((a, b) => a.length - b.length);
+	return issue;
+}
+function reviewContours() {
+	try {
+		pcbOutputs(canvasSketch(w.d));
+	}
+	catch (error) {
+		if (error.ids)
+			return geometryDetails(error);
+	}
+	return null;
+}
 function fail(error) {
 	if (error?.review)
 		return showRepair(error.review, error.message);
@@ -330,18 +374,15 @@ function fail(error) {
 		$('dof').textContent = '约束冲突';
 		$('dof').dataset.state = 'over';
 	}
+	let message = error?.message || String(error);
 	if (error?.ids) {
-		const ids = new Set(error.ids.filter(Boolean));
-		for (const e of Object.values(w.d.entities)) {
-			if (e.p.some(id => ids.has(id)))
-				ids.add(e.id);
-		}
-		w.geometryIssue = { ids: [...ids], at: error.at };
+		w.geometryIssue = geometryDetails(error);
+		message = w.geometryIssue.message;
 		panel();
 		draw();
 	}
-	say(error?.message || String(error), true);
-	ui?.toast?.(error?.message || String(error), 'error');
+	say(message, true);
+	ui?.toast?.(message, 'error');
 }
 function guard(fn) {
 	try {
@@ -445,15 +486,8 @@ function accept(d, result, nextSelection, tag, { recordHistory = true, synchroni
 	w.geometryIssue = null;
 	resetSheetTargets(d);
 	w.d = d;
-	if (checkGeometry && Object.keys(d.entities).length) {
-		try {
-			pcbOutputs(d);
-		}
-		catch (error) {
-			if (error.ids)
-				w.geometryIssue = { ids: error.ids, at: error.at };
-		}
-	}
+	if (checkGeometry && Object.keys(d.entities).length)
+		w.geometryIssue = reviewContours();
 	w.health = result;
 	w.sel = validSelection(d, nextSelection || w.sel);
 	save();
@@ -485,7 +519,7 @@ function restore(back) {
 	to.push(w.d);
 	resetSheetTargets(d);
 	w.d = d;
-	w.geometryIssue = null;
+	w.geometryIssue = d.pcbReadIssue || w.geometryIssue ? reviewContours() : null;
 	w.health = health;
 	resetTool('select', []);
 	ui.prefs.unit = d.unit;
@@ -578,6 +612,7 @@ function resetTool(id, sel = w.sel) {
 	previewDoc = null;
 	snapMark = null;
 	snapGroupKey = '';
+	dimensionPoints = null;
 	heldGuides = [];
 	previewError = '';
 }
@@ -651,10 +686,14 @@ function begin(id, preset = recentVariants.get(id)) {
 	if (id === 'equation' && w.variant === 1)
 		w.f.formulaY = 'sin(t)';
 	render();
-	const mode = variants[id]?.[w.variant];
+	showToolStep(preset !== undefined);
+}
+function showToolStep(showVariant) {
+	const id = w.tool;
+	const mode = showVariant && variants[id]?.[w.variant];
 	say(['line', 'construction'].includes(id) && w.variant === 2
 		? '先指定中点，再指定任一端点或输入总长度。'
-		: mode && preset !== undefined ? `${mode} · ${ui.cmds[id].step}` : ui.cmds[id].step);
+		: mode ? `${mode} · ${ui.cmds[id].step}` : ui.cmds[id].step);
 }
 function updateSheetOptions(select, book, selected) {
 	const all = sheets(book);
@@ -775,8 +814,8 @@ async function reloadLayers(action = 'refresh') {
 	host.setEditableLayers(editing);
 	const currentRequest = () => request === layerRequest && sheetId(w.d) === page;
 	try {
-		const { draft, warnings } = selected.length
-			? await host.readLayers(selected, page, action === 'refresh' ? [] : editing)
+		const { draft, warnings } = selected.length || action === 'reread'
+			? await host.readLayers(selected, page, action === 'refresh' ? [] : editing, previous)
 			: { draft: null, warnings: [] };
 		if (!currentRequest())
 			return;
@@ -786,9 +825,10 @@ async function reloadLayers(action = 'refresh') {
 			const more = warnings.length > 3 ? `（另有 ${warnings.length - 3} 条提示）` : '';
 			ui.toast(warnings.slice(0, 3).join('。') + more, 'warn', 9000);
 		}
-		if (action === 'settings' && previous === w.d && !placing && (editing.length || w.d.pcbEdits?.length)) {
+		if (action === 'settings' && previous === w.d && !placing && (editing.length || w.d.pcbEdits?.length || draft?.pcbRetained?.length)) {
 			const next = copy(w.d);
 			if (importPCBEdits(next, draft, editing)) {
+				inferPCBRelations(next, Object.keys(next.entities).filter(id => !previous.entities[id]), native);
 				const health = solveModel(next, null, native);
 				resetTool('select', []);
 				accept(next, health, [], '图层读取模式已更新');
@@ -874,11 +914,20 @@ function panel(completed) {
 	$('inspectorTitle').textContent = w.tool === 'select' ? '属性' : ui.cmds[w.tool].name;
 	const references = w.referenceSelection.map(key => referenceView().references.get(key)).filter(Boolean);
 	const health = sheetVisible(w.d) ? w.health : { redundant: [] };
-	const target = sheetVisible(w.d) && w.sel.length === 1 && (w.tool === 'select' || relationTools.includes(w.tool)) ? geometryRefs()[0] : null;
-	if (target && (motionCache?.doc !== w.d || motionCache.id !== target))
-		motionCache = { doc: w.d, id: target, motion: entityMobility(w.d, target) };
-	w.mobility = target ? motionCache.motion : null;
-	renderPanel(detail, { ...w, health, d: canvasSketch(w.d), references, dimensionDecimals: ui.prefs.dimensionDecimals, pasteKey: shortcutLabel(ui.prefs.shortcuts.paste) }, !!completed && completed === w.definition);
+	const targets = sheetVisible(w.d) && (w.tool === 'select' || relationTools.includes(w.tool)) ? geometryRefs() : [];
+	const key = targets.join(',');
+	if (key && (motionCache?.doc !== w.d || motionCache.key !== key)) {
+		if (targets.length === 1) {
+			motionCache = { doc: w.d, key, motion: entityMobility(w.d, targets[0]) };
+		}
+		else {
+			const items = new Map();
+			const dof = selectionDof(w.d, targets, items);
+			motionCache = { doc: w.d, key, motion: { dof, items } };
+		}
+	}
+	w.mobility = key ? motionCache.motion : null;
+	renderPanel(detail, { ...w, health, d: canvasSketch(w.d), pickedAxis: pickedMirrorAxis(), references, dimensionDecimals: ui.prefs.dimensionDecimals, pasteKey: shortcutLabel(ui.prefs.shortcuts.paste) }, !!completed && completed === w.definition);
 	for (const item of detail.querySelectorAll('[data-act^="pick-"]')) {
 		item.classList.toggle('has-error', [...(w.conflicts || []), ...(w.geometryIssue?.ids || [])].includes(item.dataset.act.slice(5)));
 	}
@@ -900,6 +949,7 @@ function render() {
 		button.setAttribute('aria-pressed', String(!!w.d.shaded));
 	renderSheetMenu();
 	$('drawLayer').value = w.d.drawLayer || 'board';
+	$('drawLayerSwatch').style.backgroundColor = `var(--${layerRole($('drawLayer').value || 'board')})`;
 	for (const id of ['sheetVisibility', 'sheetPicker', 'drawLayer', 'newSheet', 'deleteSheet', 'renameSheet']) $(id).disabled = !ready || placing;
 	$('undo').disabled = !undo.length || placing;
 	$('redo').disabled = !redo.length || placing;
@@ -923,7 +973,7 @@ function render() {
 							? `欠定义 · ${w.health.dof} 自由度`
 							: '完全定义');
 	stateBadge.dataset.state = sketchState();
-	stateBadge.title = `${stateBadge.textContent} · 点击查看约束诊断`;
+	stateBadge.title = `整张草图 · ${stateBadge.textContent} · 点击查看约束诊断`;
 	stateBadge.setAttribute('aria-expanded', String(!!w.motionOpen));
 	$('solverMode').textContent = w.health.backend ?? '';
 	$('solverMode').title = w.health.detail ? `使用补充求解的约束 ${w.health.detail}` : '几何约束求解器';
@@ -1234,7 +1284,7 @@ function draw() {
 		conflicts: [...(w.conflicts || []), ...(w.geometryIssue?.ids || []), ...d.constraints.filter(c => c.sketchReference && c.broken).map(c => c.refs[0])],
 		issueAt: w.geometryIssue?.at,
 		picks: w.picks,
-		mirrorAxis: activeMirror(d),
+		mirrorAxis: w.tool === 'mirror' ? pickedMirrorAxis() : activeMirror(d),
 		contours: d.shaded ? shadeContours(d) : [],
 		fullyDefined: new Set(health.fullyDefined),
 		overDefined: new Set(d.constraints.filter(c => redundant.has(c.id)).flatMap(c => c.refs)),
@@ -1294,8 +1344,23 @@ function draw() {
 			const refs = geometryRefs();
 			const next = pointerRaw ? closestDimensionTarget(d, pointerRaw, refs, v.s) : null;
 			ctx.dimensionHover = next && !ctx.dimensionSources.has(next) ? next : null;
-			if (d.points[ctx.dimensionHover] && ui.prefs.snapEnabled && !altHeld)
+			if (d.points[ctx.dimensionHover] && ui.prefs.snapEnabled && !altHeld) {
 				ctx.snap = nearestSketchPoint(d, pointerRaw, 6 / v.s, id => id === ctx.dimensionHover, ui.prefs.snap);
+				if (ctx.snap && dimensionPoints) {
+					const { choices, index } = dimensionPoints;
+					const owner = choices[index].owner;
+					ctx.snap.candidateCount = choices.length;
+					ctx.snap.candidateIndex = index;
+					if (owner) {
+						ctx.dimensionHoverOwner = owner.id;
+						ctx.snap.snapName = `${refName(d, ctx.dimensionHover)} · ${layers[owner.layer || 'board']}`;
+					}
+				}
+			}
+			for (const e of Object.values(d.entities)) {
+				if (['circle', 'arc'].includes(e.kind) && refs.includes(e.p[0]))
+					ctx.dimensionSources.add(e.id);
+			}
 			const types = dimensionTypes(d, refs);
 			if (types.length && !next) {
 				ctx.tempDim = makeDimension(
@@ -1312,7 +1377,7 @@ function draw() {
 			try {
 				const draft = copy(d);
 				const [id] = drawEntity(draft, 'text', 0, [localPick(cursor ?? d.points.O)], w.f);
-				ctx.previewText = { doc: draft, entity: draft.entities[id] };
+				ctx.previewText = { doc: draft, ids: [id, ...mirrorNew(draft, [id])] };
 			}
 			catch {}
 		}
@@ -1326,6 +1391,7 @@ function draw() {
 				w.tool,
 			)
 			&& w.sel.length
+			&& (w.tool !== 'mirror' || (ctx.mirrorAxis && w.sel.some(id => id !== ctx.mirrorAxis)))
 		) {
 			try {
 				const trial = copy(w.d);
@@ -1347,6 +1413,10 @@ function draw() {
 					const out = editGeometry(trial);
 					const ids = ['fillet', 'chamfer'].includes(w.tool) ? [...selectedEntities(), ...out] : out;
 					ctx.preview = ids.flatMap(id => (trial.entities[id] ? curvePieces(trial, trial.entities[id]) : []));
+					if (w.tool === 'mirror') {
+						ctx.previewText = { doc: trial, ids: ids.filter(id => trial.entities[id].kind === 'text') };
+						ctx.previewPoints = ids.filter(id => trial.entities[id].kind === 'point').map(id => trial.points[trial.entities[id].p[0]]);
+					}
 				}
 			}
 			catch (error) {
@@ -1638,8 +1708,45 @@ function closestDimensionTarget(d, q, refs, scale) {
 		return refs.length === 1 && dimensionTypes(d, [...refs, id]).length > 0;
 	};
 	const point = nearestSketchPoint(d, q, 6 / scale, accepts);
-	if (point)
-		return point.ref;
+	if (point) {
+		// 小孔的圆周也在圆心拾取范围内。首次标注时比较距离，避免点在圆周上却选中圆心。
+		if (!refs.length && dist(point, q) * scale > 1) {
+			let nearest = dist(point, q);
+			let rim;
+			for (const e of Object.values(d.entities)) {
+				if (e.kind !== 'circle' || dist(point, d.points[e.p[0]]) > 0.000005)
+					continue;
+				const gap = Math.abs(dist(q, d.points[e.p[0]]) - e.r);
+				if (gap < nearest) {
+					nearest = gap;
+					rim = e.id;
+				}
+			}
+			if (rim) {
+				dimensionPoints = null;
+				return rim;
+			}
+		}
+		// 同一位置可以有多个独立的圆心。只在实际重叠时切换，不扩大拾取半径。
+		const choices = [{ ref: point.ref }];
+		for (const e of Object.values(d.entities)) {
+			if (!['circle', 'arc'].includes(e.kind))
+				continue;
+			const ref = e.p[0];
+			if (ref === point.ref) {
+				if (ref !== 'O')
+					choices[0].owner ??= e;
+			}
+			else if (dist(point, d.points[ref]) <= 0.000005 && accepts(ref) && !choices.some(entry => entry.ref === ref)) {
+				choices.push({ ref, owner: e });
+			}
+		}
+		const key = choices.map(entry => entry.ref).join(',');
+		if (dimensionPoints?.d !== d || dimensionPoints.key !== key)
+			dimensionPoints = { d, key, choices, index: 0 };
+		return dimensionPoints.choices[dimensionPoints.index].ref;
+	}
+	dimensionPoints = null;
 	if (dimensionCurves?.d !== d) {
 		const curves = Object.values(d.entities).filter(e => !['text', 'point'].includes(e.kind)).map(e => ({ id: e.id, pieces: curvePieces(d, e, 0.002) }));
 		dimensionCurves = { d, curves };
@@ -2161,13 +2268,16 @@ function editGeometry(d) {
 	const { tool, variant } = w;
 	const ids = selectedEntities();
 	const refs = geometryRefs();
-	const f = w.f;
 	let result = [];
 	if (tool === 'merge') {
 		return [merge(d, ids)];
 	}
 	if (tool === 'mirror') {
-		const axis = f.axis || (ids.length > 1 ? ids.at(-1) : null);
+		const axis = pickedMirrorAxis();
+		if (!axis)
+			throw new Error('请拾取直线或中心线作为镜像轴');
+		if (!ids.some(id => id !== axis))
+			throw new Error('请选中镜像轴以外的实体');
 		return mirror(d, ids, axis);
 	}
 	if (tool === 'fillet' || tool === 'chamfer') {
@@ -2210,6 +2320,8 @@ function remove(ids) {
 }
 function relation(type) {
 	const refs = geometryRefs();
+	if (type === 'concentric')
+		return change('已添加同心关系', d => addConcentricGroup(d, refs), { review: true });
 	if (
 		w.d.constraints.some(
 			c => c.type === type && c.refs.length === refs.length && c.refs.every(id => refs.includes(id)),
@@ -2583,6 +2695,21 @@ function act(id, event = null) {
 	}
 	if (id === 'checkContours')
 		return guard(checkSketchContours);
+	if (id === 'locateContour' && w.geometryIssue?.at) {
+		const v = view();
+		center = { ...w.geometryIssue.at };
+		zoom = clamp(zoom * Math.max(1, Math.min(v.w, v.h) / (4 * v.s)), 0.005, 1000);
+		draw();
+		say(w.geometryIssue.message, true);
+		return;
+	}
+	if (id.startsWith('pickContour-') && w.geometryIssue?.contours && sheetVisible(w.d)) {
+		const ids = w.geometryIssue.contours[Number(id.slice('pickContour-'.length))];
+		resetTool('select', ids.slice());
+		render();
+		say(`已选中整圈（${ids.length} 个实体），核对后可按 Delete 删除，Esc 取消选择`);
+		return;
+	}
 	if (id === 'addFontName') {
 		$('fontNameInput').value = '';
 		$('dialogFontName').returnValue = '';
@@ -3755,7 +3882,13 @@ function controlChange(e) {
 		if (!input.value || !(input.value in layers))
 			return;
 		return change('已更改输出层', (d) => {
-			for (const id of selectedEntities()) d.entities[id].layer = input.value;
+			for (const id of selectedEntities()) {
+				const entity = d.entities[id];
+				entity.layer = input.value;
+				// 副本主动改层后不再沿用来源铜层，原位编辑对象在属性栏锁定。
+				delete entity.singleLayerKeepout;
+				delete entity.pcbLayerId;
+			}
 		});
 	}
 	if (k.startsWith('text') || k.startsWith('editText')) {
@@ -3785,6 +3918,7 @@ function controlChange(e) {
 		w.picks = [];
 		panel();
 		draw();
+		showToolStep(true);
 		return;
 	}
 	if (k === 'editRadialStyle') {
@@ -4150,30 +4284,39 @@ async function rereadBoard() {
 	if (!draft) {
 		merged.pcbOutline = '[]';
 		merged.pcbReadRevision = host.revision;
+		delete merged.pcbReadIssue;
+		delete merged.pcbArcsRecovered;
+		delete merged.pcbReadReport;
 	}
 	importPCBEdits(merged, graphics, editKeys(), true);
+	const inferred = inferPCBRelations(merged, Object.keys(merged.entities).filter(id => !previous.entities[id]), native);
 	const health = solveModel(merged, null, native);
 	resetTool('select', []);
 	const issue = draft?.pcbReadIssue;
 	const message = draft ? '已从 PCB 原坐标读取板框' : '已确认 PCB 板框为空，可以放置当前草图';
 	const count = merged.pcbEdits?.length;
-	accept(merged, health, [], issue ? `已读取板框，但有警告：${issue}` : message + (count ? `，可原位编辑 ${count} 个图元` : ''));
+	accept(merged, health, [], issue ? `已读取板框，但有警告：${issue}` : message + (count ? `，可原位编辑 ${count} 个图元` : '') + (inferred ? `，识别 ${inferred} 条几何关系` : ''));
 	if (draft && !issue)
 		recognizeBoard(w.d);
-	if (issue)
-		ui.toast(`板框已导入（${draft.pcbReadReport}），但${issue}。修复后再放置到 PCB。`, 'warn', 9000);
+	if (issue) {
+		w.geometryIssue = reviewContours();
+		const warning = w.geometryIssue?.message || issue;
+		panel();
+		say(warning, true);
+		ui.toast(`板框已导入（${draft.pcbReadReport}）。${warning}。修复后再放置到 PCB。`, 'warn', 9000);
+	}
 	fit();
 }
 $('readBoard').onclick = () => guard(() => {
 	const summary = $('readReferenceSummary');
 	summary.hidden = !ui.prefs.readLayersEnabled;
 	const editing = editKeys();
-	const names = editing.map(k => layers[k]).join('、');
+	const names = editing.map(readLayerName).join('、');
 	summary.textContent = summary.hidden
 		? ''
 		: names
 			? `重新载入${names}的原图元，覆盖尚未放置的原位修改。可撤销此次读取。`
-			: `同时刷新${ui.prefs.readLayers.map(k => layers[k]).join('、')}的参考图形。`;
+			: `同时刷新${ui.prefs.readLayers.map(readLayerName).join('、')}的参考图形。`;
 	if (Object.keys(w.d.entities).length)
 		return $('dialogRead').showModal();
 	return rereadBoard();
@@ -4224,7 +4367,7 @@ async function previewSheet() {
 		placementBook = book;
 		placementDraft = draft;
 		placementApproval = plan;
-		$('confirmPlace').textContent = plan.repair ? '确认修复并替换' : plan.artworkOnly ? '放置图层图元' : plan.replace.length ? '替换现有外框' : '放置到 PCB';
+		$('confirmPlace').textContent = plan.repair ? '确认修复并替换' : plan.artworkOnly ? (outputs.every(o => o.board) ? '保留原板框' : '放置图层图元') : plan.replace.length ? '替换现有外框' : '放置到 PCB';
 		if (plan.updates?.length && (plan.artworkOnly || !outputs.some(o => o.board)) && outputs.every(o => o.board || o.inPlace))
 			$('confirmPlace').textContent = '原位更新';
 		$('confirmPlace').disabled = false;
@@ -4235,7 +4378,7 @@ async function previewSheet() {
 		if (request !== previewSerial)
 			return;
 		$('placementBody').dataset.error = 'true';
-		$('placementBody').textContent = error.message;
+		$('placementBody').textContent = error.contact && chosen === sheetId(w.d) ? geometryDetails(error).message : error.message;
 		if (chosen === sheetId(w.d))
 			fail(error);
 	}
@@ -4268,11 +4411,11 @@ $('confirmPlace').onclick = () => guard(async () => {
 		void reloadLayers();
 		automation.manualPlacement();
 		const allBoard = pcbOutputs(placementDraft).every(l => l.board);
-		const message = allBoard
-			? `已放置 1 个外轮廓、${result.holes} 个内槽`
-			: !result.total
-					? '图元无变化，无需重复放置'
-					: `${sheetName(placementDraft)} 已放置到 PCB，共 ${result.total} 个图元${result.updated ? `，其中原位更新 ${result.updated} 个` : ''}`;
+		const message = !result.total
+			? '图元无变化，无需重复放置'
+			: allBoard
+				? `已放置 1 个外轮廓、${result.holes} 个内槽`
+				: `${sheetName(placementDraft)} 已放置到 PCB，共 ${result.total} 个图元${result.updated ? `，其中原位更新 ${result.updated} 个` : ''}`;
 		say(message + result.viewWarning);
 	}
 	catch (error) {
@@ -4327,6 +4470,14 @@ window.addEventListener('keydown', (e) => {
 	if (key === 'alt' && pointerRaw && !e.repeat) {
 		altHeld = true;
 		refreshSnapPreview();
+	}
+	if (key === 'tab' && w.tool === 'dim' && pointerRaw && !drag && !altHeld && ui.prefs.snapEnabled && dimensionPoints?.choices.length > 1) {
+		e.preventDefault();
+		const n = dimensionPoints.choices.length;
+		dimensionPoints.index = (dimensionPoints.index + (e.shiftKey ? -1 : 1) + n) % n;
+		canvas.focus({ preventScroll: true });
+		draw();
+		return;
 	}
 	if (key === 'tab' && pointerRaw && !drag && snapMark?.candidateCount > 1) {
 		e.preventDefault();
@@ -4621,15 +4772,32 @@ async function start() {
 		catch (error) {
 			throw new Error(`PlaneGCS 加载失败，草图已保留。${error.message}`);
 		}
+		if (host && !host.hasDraft && w.d.pcbOutline)
+			inferPCBRelations(w.d, Object.keys(w.d.entities), native);
 		const synced = syncSketchReferences(w.d, s => solveModel(s, null, native));
 		w.d = synced.book;
 		w.health = synced.health || solveModel(w.d, null, native);
 		w.f = defaults();
-		const graphics = await reloadLayers(host?.hasDraft ? 'refresh' : 'initial');
-		if (!host?.hasDraft && graphics && importPCBEdits(w.d, graphics, editKeys()))
-			w.health = solveModel(w.d, null, native);
+		const recover = host?.hasDraft && w.d.pcbRetained?.length;
+		const graphics = await reloadLayers(host?.hasDraft && !recover ? 'refresh' : 'initial');
+		if (recover && graphics?.pcbEdits)
+			graphics.pcbEdits = graphics.pcbEdits.filter(edit => w.d.pcbRetained.includes(edit.id));
+		if (graphics && (!host?.hasDraft || graphics.pcbEdits?.length)) {
+			const existing = new Set(Object.keys(w.d.entities));
+			if (importPCBEdits(w.d, graphics, editKeys())) {
+				inferPCBRelations(w.d, Object.keys(w.d.entities).filter(id => !existing.has(id)), native);
+				w.health = solveModel(w.d, null, native);
+			}
+		}
 		if (host && !host.hasDraft && w.d.pcbOutline && !w.d.pcbReadIssue)
 			recognizeBoard(w.d);
+		if (w.d.pcbReadIssue) {
+			w.geometryIssue = reviewContours();
+			if (w.geometryIssue) {
+				importNote = `读取警告 · ${w.geometryIssue.message}`;
+				importError = true;
+			}
+		}
 		fit();
 		const legacy = host && legacyViewport(api, host, () => ({
 			sketch: w.d,

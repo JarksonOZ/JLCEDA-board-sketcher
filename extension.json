@@ -3,7 +3,7 @@
 	"uuid": "d6f3c56d90ab4f7fac0005441b3009a8",
 	"displayName": "参数化板框",
 	"description": "在嘉立创 EDA 专业版内绘制和放置参数化板框。支持尺寸驱动、几何约束、已有板框的参数重建与原位更新，也可从图纸或 PCB 照片提取轮廓、校准尺寸，减少与外部 CAD 软件之间的切换。",
-	"version": "0.0.9",
+	"version": "0.0.14",
 	"publisher": "Board Sketcher",
 	"engines": {
 		"eda": "^3.2.0 || ^4.1.0"

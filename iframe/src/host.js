@@ -19,7 +19,8 @@ import {
 	xy,
 } from './geometry.js';
 import { nativeEditSource } from './in-place-source.js';
-import { inPlaceOutputs, layers, nativeTextStyle, pcbOutputs } from './pcb-layers.js';
+import { recoverPcbArcs } from './pcb-arc-recovery.js';
+import { inPlaceOutputs, keepoutLayer, layerLabel, nativeTextStyle, pcbOutputs, readLayerKey, readLayerName } from './pcb-layers.js';
 import { reserveSheetIds, sheetId, sheets } from './sheets.js';
 import { createRelation } from './solver.js';
 import { boardContours, classifyContours, pcbSource, physicalBox } from './topology.js';
@@ -250,6 +251,16 @@ function decodeSource(d, source, endpoint) {
 	if (typeof source[0] !== 'number' || typeof source[1] !== 'number')
 		throw new Error('所选图元使用的轮廓格式无法转换');
 	let a = loc(source[0], source[1]);
+	// 填充或禁止区域的整圆常由同一子路径内两个同向半圆表示。
+	// 只处理严格闭合的整条子路径，避免引入两个可移动的接缝。
+	// 原位绑定仍保存未经转换的 SDK 路径，未改形状时沿用原始数据。
+	if (endpoint && ['ARC', 'CARC'].includes(source[2]) && Math.abs(source[3]) === 180
+		&& (source.length === 9 || (source.length === 10 && ['ARC', 'CARC'].includes(source[6])))
+		&& source.at(-3) === source[3] && source.at(-2) === source[0] && source.at(-1) === source[1]) {
+		const b = loc(source[4], source[5]);
+		newEdge('circle', [mix(a, b, 0.5)], { r: dist(a, b) / 2 });
+		return ids;
+	}
 	let op = 'L';
 	for (let i = 2; i < source.length;) {
 		if (typeof source[i] === 'string')
@@ -279,6 +290,31 @@ function decodeSource(d, source, endpoint) {
 	return ids;
 }
 const referenceLayers = { silkTop: 3, silkBottom: 4, maskTop: 5, maskBottom: 6, cutout: 12, keepout: 12 };
+// 旧草稿可能已清空，但 PCB 上仍保留上次放置的图元。只有整层缺少本地绘图时，
+// 才在打开或重新读取时将该层作为 PCB 原件保留。局部修改和删除仍沿用原有规则。
+function retainedArtwork(owned, sheet) {
+	if (!sheet)
+		return [];
+	const bound = new Set(sheet.pcbEdits?.flatMap(edit => edit.members));
+	const local = new Set(Object.values(sheet.entities)
+		.filter(e => !e.construction && !bound.has(e.id))
+		.map(e => e.layer));
+	for (const p of sheet.patterns) {
+		if (p.layer) {
+			local.add(p.layer);
+		}
+		else {
+			for (const id of p.seeds || []) local.add(sheet.entities[id]?.layer);
+		}
+	}
+	const retained = new Set(sheet.pcbRetained);
+	return (owned || []).filter((r) => {
+		if (isBoard(r) || r.sheet !== sheetId(sheet) || !r.source || !r.layer)
+			return false;
+		const key = r.kind === 'keepout' ? keepoutLayer(r.layer) : Object.keys(referenceLayers).find(k => k !== 'keepout' && referenceLayers[k] === r.layer);
+		return key && (retained.has(r.id) || !local.has(key));
+	});
+}
 function editSource(item, kind) {
 	const src = copy(recordSource(item, kind));
 	if (kind === 'text') {
@@ -314,8 +350,7 @@ async function editPatch(math, kind, before, after) {
 	return kind === 'stroke' ? { polygon } : { complexPolygon: polygon };
 }
 function referenceLayerMatches(key, layer) {
-	return layer === referenceLayers[key] || (key === 'keepout'
-		&& (layer === 1 || layer === 2 || (Number.isInteger(layer) && layer >= 15 && layer <= 44)));
+	return key === 'keepout' ? !!keepoutLayer(layer) : layer === referenceLayers[key];
 }
 async function referenceRows(sdk, kind, layer) {
 	const args = kind === 'keepout' ? [] : ['line', 'arc', 'stroke'].includes(kind) ? [undefined, layer] : [layer];
@@ -425,6 +460,30 @@ async function openHost(api) {
 		];
 	}
 	state.sketch = reserveSheetIds(state.sketch, (state.owned || []).map(r => r.sheet));
+	// 旧草图的顶底层禁止区域共用 keepout 键，只在有单层记录时恢复层别。
+	for (const sheet of sheets(state.sketch)) {
+		for (const edit of sheet.pcbEdits || []) {
+			if (edit.kind === 'keepout' && edit.key === 'keepout' && [1, 2].includes(edit.layer)) {
+				edit.key = keepoutLayer(edit.layer);
+				for (const id of edit.members || []) {
+					if (sheet.entities[id]?.layer === 'keepout')
+						sheet.entities[id].layer = edit.key;
+				}
+			}
+		}
+		for (const entity of Object.values(sheet.entities)) {
+			if (entity.layer === 'keepout' && entity.singleLayerKeepout && [1, 2].includes(entity.pcbLayerId))
+				entity.layer = keepoutLayer(entity.pcbLayerId);
+		}
+	}
+	const opened = copy(state.sketch);
+	for (const sheet of [opened, ...(opened.otherSheets || [])]) {
+		const ids = retainedArtwork(state.owned, sheet).map(r => r.id);
+		if (ids.length)
+			sheet.pcbRetained = ids;
+		else
+			delete sheet.pcbRetained;
+	}
 	const serial = fn => withDocumentLock(key, fn);
 	let editableLayers;
 	const writer = globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random()}`;
@@ -869,7 +928,7 @@ async function openHost(api) {
 		}
 		return { edges, sources };
 	}
-	async function referenceItem(draft, key, kind, row, skip, edit, warnings) {
+	async function referenceItem(draft, key, kind, row, skip, edit, warnings, retained) {
 		const id = itemId(row);
 		const listed = field(row, 'Layer');
 		if (skip.has(id) || (listed != null && !referenceLayerMatches(key, Number(listed))))
@@ -895,6 +954,7 @@ async function openHost(api) {
 			meta.ruleTypes = [rules].flat().map(Number).filter(n => [2, 5, 6, 7, 8].includes(n));
 			if ((type && type !== 'region') || !meta.ruleTypes.length)
 				return;
+			meta.layer = keepoutLayer(layer);
 			meta.singleLayerKeepout = layer !== 12;
 		}
 		// 先验证整个图元，再添加它的各条边。
@@ -908,7 +968,7 @@ async function openHost(api) {
 			if (kind === 'arc' && !Number.isFinite(src[3]))
 				throw new Error('圆弧角度无效');
 			const ends = new Map();
-			decodeSource(part, polygon ? await readableSource(src) : src, (q) => {
+			decodeSource(part, polygon ? recoverPcbArcs(await readableSource(src)) : src, (q) => {
 				const tag = `${q.x},${q.y}`;
 				if (!ends.has(tag))
 					ends.set(tag, point(part, q));
@@ -926,11 +986,11 @@ async function openHost(api) {
 					throw new Error('已锁定');
 				if (typeof engine(kind).modify !== 'function')
 					throw new Error('当前 EDA 缺少修改接口');
-				if (state.owned?.some(r => r.id === id))
+				if (!retained.has(id) && state.owned?.some(r => r.id === id))
 					throw new Error('由其他草图管理');
 				const binding = {
 					id,
-					key,
+					key: meta.layer,
 					kind,
 					layer,
 					members: Object.keys(part.entities),
@@ -943,7 +1003,7 @@ async function openHost(api) {
 				(draft.pcbEdits ??= []).push(binding);
 			}
 			catch (error) {
-				warnings.push(`${layers[key]}图元 ${id} 仅参考（${error.message}）`);
+				warnings.push(`${layerLabel(meta.layer, layer)}图元 ${id} 仅参考（${error.message}）`);
 			}
 		}
 		Object.assign(draft.points, part.points);
@@ -953,11 +1013,16 @@ async function openHost(api) {
 	}
 	// 参考图形单独重建。不要将这些记录加入板框清单、
 	// 图元归属列表、恢复点或保存的草图集。
-	async function readLayers(keys, currentSheetId, editKeys) {
+	async function readLayers(keys, currentSheetId, editKeys, current) {
 		await check();
 		const draft = blank();
 		const warnings = [];
-		const skip = new Set((state.owned || []).filter(r => isBoard(r) || (r.sheet || 'main') === currentSheetId).map(r => r.id));
+		const sheet = current ?? sheets(state.sketch).find(s => sheetId(s) === currentSheetId);
+		const records = retainedArtwork(state.owned, sheet);
+		const retained = new Set(records.map(r => r.id));
+		if (retained.size)
+			draft.pcbRetained = [...retained];
+		const skip = new Set((state.owned || []).filter(r => isBoard(r) || ((r.sheet || 'main') === currentSheetId && !retained.has(r.id))).map(r => r.id));
 		for (const r of state.cleanup || []) skip.add(r.id);
 		const kinds = { line: '直线', arc: '圆弧', stroke: '多段线', mask: '填充', text: '文字', slot: '挖槽', keepout: '禁止区域' };
 		for (const key of new Set(keys)) {
@@ -968,21 +1033,24 @@ async function openHost(api) {
 			let skipped = 0;
 			for (const kind of layer === 12 ? [key === 'cutout' ? 'slot' : 'keepout'] : ['line', 'arc', 'stroke', 'mask', 'text']) {
 				const rows = await referenceRows(engine(kind), kind, layer);
-				if (!rows) {
+				// 列表可能漏项。旧记录只用于补查 ID，几何、锁定状态和层别必须来自当前 PCB。
+				const ids = new Set(rows?.map(itemId));
+				const extra = records.filter(r => (r.kind === 'textFill' ? 'mask' : r.kind) === kind
+					&& referenceLayerMatches(key, r.layer) && !ids.has(r.id)).map(r => r.id);
+				if (!rows)
 					missing.push(kinds[kind]);
-					continue;
-				}
-				for (const row of rows) {
+				for (const row of [...(rows || []), ...extra]) {
 					try {
-						await referenceItem(draft, key, kind, row, skip, editKeys.includes(key), warnings);
+						await referenceItem(draft, key, kind, row, skip, editKeys.includes(key), warnings, retained);
 					}
 					catch { skipped++; }
 				}
 			}
+			const label = readLayerName(key);
 			if (missing.length)
-				warnings.push(`${layers[key]}无法枚举${missing.join('、')}`);
+				warnings.push(`${label}无法枚举${missing.join('、')}`);
 			if (skipped)
-				warnings.push(`${layers[key]}跳过 ${skipped} 个无法读取的图元`);
+				warnings.push(`${label}跳过 ${skipped} 个无法读取的图元`);
 		}
 		await check();
 		return { draft, warnings };
@@ -1037,7 +1105,10 @@ async function openHost(api) {
 				}
 			}
 			catch { /* 无法明确判断闭合轮廓，显示全部图元供手动修复。 */ }
-			return { rings: [], members: new Set(sources.keys()), issue: error.message };
+			const issue = error.similarContours
+				? `疑似重复轮廓，原图交点 X ${Number(error.at.x.toFixed(5))}，Y ${Number(error.at.y.toFixed(5))} mm`
+				: error.message;
+			return { rings: [], members: new Set(sources.keys()), issue };
 		}
 	}
 	async function readOutline(board = null, snapshot = null) {
@@ -1065,7 +1136,46 @@ async function openHost(api) {
 			snapshot.independent = edges.filter(p => !members.has(p.owner));
 			snapshot.cutouts = [];
 		}
-		let readIssue = structure.issue;
+		const parts = [...members].map(id => ({ id, source: sources.get(id) }));
+		for (const cutout of (state.owned || []).filter(r => r.kind === 'cutout')) {
+			const item = await inspect(cutout);
+			if (item)
+				parts.push({ source: await readableSource(cutout.source) });
+			if (snapshot) {
+				if (item)
+					snapshot.cutouts.push([cutout.id, recordSource(item, cutout.kind), !!field(item, 'PrimitiveLock')]);
+				else snapshot.missing = true;
+			}
+		}
+		const raw = decodeOutline(parts);
+		const reduced = parts.map(p => ({ ...p, source: recoverPcbArcs(p.source) }));
+		let selected = raw;
+		if (reduced.some((p, i) => p.source !== parts[i].source)) {
+			// 拟合只作用于可编辑副本。保留原始备份，不能用回弧消除真实的相交警告。
+			const candidate = decodeOutline(reduced);
+			if ((!raw.error && !candidate.error) || (raw.error?.similarContours && candidate.error?.similarContours
+				&& raw.owners.every((id, i) => id && id === candidate.owners[i]))) {
+				selected = candidate;
+				if (snapshot)
+					snapshot.originalDraft = raw.sketch;
+			}
+		}
+		const { sketch, error } = selected;
+		const readIssue = structure.issue || error?.message;
+		if (readIssue)
+			sketch.pcbReadIssue = readIssue;
+		sketch.pcbReadReport = `${items.length} 个板框图元 / ${edges.length} 条边 / 导入 ${Object.keys(sketch.entities).length} 个实体`;
+		if (selected !== raw)
+			sketch.pcbArcsRecovered = true;
+		sketch.pcbOutline = outlineSignature(items);
+		sketch.pcbReadRevision = state.revision;
+		if (snapshot?.originalDraft) {
+			snapshot.originalDraft.pcbOutline = sketch.pcbOutline;
+			snapshot.originalDraft.pcbReadRevision = sketch.pcbReadRevision;
+		}
+		return sketch;
+	}
+	function decodeOutline(parts) {
 		const sketch = blank();
 		const ends = new Map();
 		// 沿用组装闭合轮廓时的端点容差，使相邻的边能联动编辑。
@@ -1087,34 +1197,19 @@ async function openHost(api) {
 			ends.get(key).push(id);
 			return id;
 		};
-		for (const id of members) {
-			for (const eid of decodeSource(sketch, sources.get(id), endpoint))
-				sketch.entities[eid].source = id;
-		}
-		for (const cutout of (state.owned || []).filter(r => r.kind === 'cutout')) {
-			const item = await inspect(cutout);
-			if (item)
-				decodeSource(sketch, await readableSource(cutout.source), endpoint);
-			if (snapshot) {
-				if (item)
-					snapshot.cutouts.push([cutout.id, recordSource(item, cutout.kind), !!field(item, 'PrimitiveLock')]);
-				else snapshot.missing = true;
+		for (const { id, source } of parts) {
+			for (const eid of decodeSource(sketch, source, endpoint)) {
+				if (id)
+					sketch.entities[eid].source = id;
 			}
 		}
 		try {
 			boardContours(sketch);
 		}
 		catch (error) {
-			readIssue ||= error.message;
+			return { sketch, error, owners: error.ids?.map(id => sketch.entities[id]?.source).sort() };
 		}
-		if (readIssue)
-			sketch.pcbReadIssue = readIssue;
-		// 记录各阶段的图元数量，便于排查只导入少数片段的情况，
-		// 区分枚举不全和解码失败。
-		sketch.pcbReadReport = `${items.length} 个板框图元 / ${edges.length} 条边 / 导入 ${Object.keys(sketch.entities).length} 个实体`;
-		sketch.pcbOutline = outlineSignature(items);
-		sketch.pcbReadRevision = state.revision;
-		return sketch;
+		return { sketch };
 	}
 	// 这些引用仅在当前窗口有效，不写入草稿或放置日志。
 	// 手动保存的恢复点始终与首次读取的快照分开保留。
@@ -1130,6 +1225,7 @@ async function openHost(api) {
 			throw new Error('PCB 没有板框');
 		if (draft.pcbReadIssue || snapshot.missing)
 			throw new Error(draft.pcbReadIssue || '板框内槽无法回读');
+		draft = snapshot.originalDraft ?? draft;
 		// 导入时，旋转过的 SDK 矩形与三次曲线路径采用近似几何。
 		const approximate = path => Array.isArray(path[0]) ? path.some(approximate) : (path[0] === 'R' && path[5]) || path.includes('C');
 		if (JSON.parse(draft.pcbOutline).some(([, , path]) => approximate(path)))
@@ -1241,10 +1337,11 @@ async function openHost(api) {
 		const expected = sketch.pcbReadRevision === state.placedFromRevision ? state.placedOutline : sketch.pcbOutline;
 		if (sketch.pcbOutline && expected !== signature)
 			throw new Error('PCB 板框在读取后发生变化，请重新读取板框');
-		if (active.length && sketch.pcbOutline && outputs.some(output => !output.board)) {
+		const artwork = outputs.some(output => !output.board);
+		if (active.length && sketch.pcbOutline && (artwork || sketch.pcbArcsRecovered)) {
 			const draft = await readOutline(active);
 			const original = draft.pcbReadIssue ? [] : pcbOutputs(draft).filter(output => output.board);
-			if (original.length === loops.length && loops.every((loop, i) => same(loop.source, original[i].source))) {
+			if ((artwork || draft.pcbArcsRecovered) && original.length === loops.length && loops.every((loop, i) => same(loop.source, original[i].source))) {
 				return { replace: [], preserved: 0, signature: JSON.stringify(active), artworkOnly: true };
 			}
 		}
@@ -1331,9 +1428,9 @@ async function openHost(api) {
 	}
 	function editError(edit, error) {
 		const label = edit.kind === 'text' ? `「${edit.original[3].slice(0, 25)}」` : '图元';
-		return Object.assign(new Error(`${layers[edit.key]}${label} ${edit.id}：${error.message}。请重新读取后核对`), { ids: edit.members, entityIds: edit.members });
+		return Object.assign(new Error(`${layerLabel(edit.key, edit.layer)}${label} ${edit.id}：${error.message}。请重新读取后核对`), { ids: edit.members, entityIds: edit.members });
 	}
-	async function prepareEdits(outputs) {
+	async function prepareEdits(outputs, sketch) {
 		const edits = [];
 		const last = new Map((state.inPlace || []).map(r => [r.stamp, r]));
 		for (const output of outputs) {
@@ -1343,12 +1440,13 @@ async function openHost(api) {
 			try {
 				const committed = last.get(edit.stamp);
 				if (!edit.stamp || edit.document !== info.uuid || (committed && committed.id !== edit.id)
-					|| state.owned?.some(r => r.id === edit.id) || state.cleanup?.some(r => r.id === edit.id)) {
+					|| state.owned?.some(r => r.id === edit.id && (isBoard(r) || r.sheet !== sheetId(sketch)
+						|| r.layer !== edit.layer || !sketch.pcbRetained?.includes(r.id))) || state.cleanup?.some(r => r.id === edit.id)) {
 					throw new Error('原图元归属已改变');
 				}
 				if (same(output.source, committed?.intent ?? edit.baseline))
 					continue;
-				if (editableLayers && !editableLayers.has(edit.key))
+				if (editableLayers && !editableLayers.has(readLayerKey(edit.key)))
 					throw new Error('该层未开启原位编辑');
 				const before = committed?.source ?? edit.original;
 				if (!same(await readOriginal(edit), before))
@@ -1401,11 +1499,13 @@ async function openHost(api) {
 		if (!approval && !sketch.pcbOutline && items.some(r => !(state.owned || []).some(o => o.id === r.id && same(o.source, r.source))))
 			throw new Error('该 PCB 已有其他板框，请预览并确认替换现有外框');
 		const plan = await placementPlan(sketch, items, outputs);
-		const edits = await prepareEdits(outputs);
+		const edits = await prepareEdits(outputs, sketch);
 		if (approval && !restoring && editSignature(edits) !== (approval.editSignature ?? '[]'))
 			throw new Error('待原位更新的图元已变化，请重新预览');
 		const hasBoard = tracksBoard && !plan.artworkOnly;
-		const scope = r => isBoard(r) ? hasBoard : !restoring && r.sheet === sheetId(sketch);
+		// 重新读入的原件只做原位编辑。保留归属，撤销读取后仍可匹配旧草图，避免重复放置。
+		const retained = new Set(sketch.pcbRetained);
+		const scope = r => isBoard(r) ? hasBoard : !restoring && r.sheet === sheetId(sketch) && !retained.has(r.id);
 		const old = (state.owned || []).filter(scope);
 		if (restoring) {
 			if (!hasBoard || plan.replace.length || plan.repair || old.some(r => r.kind !== 'cutout' && nativeLayer(r) !== 11))
@@ -1541,9 +1641,16 @@ async function openHost(api) {
 			if (restoring && next.some(r => nativeLayer(r) === 11 && !placed.some(p => p.id === r.id && same(p.source, r.source))))
 				throw new Error('无法从 PCB 板框列表核对恢复结果，已停止恢复');
 			boardChanged = hasBoard && (fresh.some(isBoard) || removed.some(isBoard));
+			const updated = new Map(changed.map(c => [c.id, c.source]));
+			const preserved = (state.owned || []).filter(r => !scope(r)).map((r) => {
+				if (!updated.has(r.id))
+					return r;
+				const { sketchSource, ...record } = r;
+				return { ...record, source: updated.get(r.id) };
+			});
 			await write({
 				...state,
-				owned: [...(state.owned || []).filter(r => !scope(r)), ...next],
+				owned: [...preserved, ...next],
 				inPlace,
 				placedOutline: hasBoard ? outlineSignature(placed) : state.placedOutline,
 				placedFromRevision: hasBoard ? sketch.pcbReadRevision : state.placedFromRevision,
@@ -1632,11 +1739,11 @@ async function openHost(api) {
 		hasArtwork: id => (state.owned || []).some(r => r.sheet === id && !isBoard(r) && r.kind !== 'slot'),
 		layoutKey: `${key}:window-transition`,
 		get revision() { return state.revision; },
-		sketch: copy(state.sketch),
+		sketch: opened,
 		hasDraft: !!raw,
 		readOutline: () => serial(readCurrent),
 		setEditableLayers(keys) { editableLayers = new Set(keys); },
-		readLayers: (keys, currentSheetId = 'main', editKeys = []) => serial(() => readLayers(keys, currentSheetId, editKeys)),
+		readLayers: (keys, currentSheetId = 'main', editKeys = [], current) => serial(() => readLayers(keys, currentSheetId, editKeys, current)),
 		captureBaseline: () => serial(captureBaseline),
 		checkpoints,
 		previewCheckpoint: () => serial(previewCheckpoint),
@@ -1654,10 +1761,14 @@ async function openHost(api) {
 			const board = outputs.some(l => l.board);
 			const items = board ? await boardItems() : [];
 			const plan = await placementPlan(d, items, outputs);
-			const edits = await prepareEdits(outputs);
+			const edits = await prepareEdits(outputs, d);
 			if (edits.length) {
 				plan.editSignature = editSignature(edits);
-				plan.updates = edits.map(({ edit }) => ({ id: edit.id, layer: edit.key }));
+				plan.updates = edits.map(({ edit }) => ({
+					id: edit.id,
+					layer: edit.key,
+					...(edit.key === 'keepout' && edit.layer >= 15 ? { pcbLayerId: edit.layer } : {}),
+				}));
 				const sketches = [{ edges: [], text: [] }, { edges: [], text: [] }];
 				for (const { edit, before, after, output } of edits) {
 					if (edit.kind === 'text') {
@@ -1675,7 +1786,7 @@ async function openHost(api) {
 			if (!board && !edits.length && !outputs.some(l => l.kind === 'slot') && !slots.some(r => r.kind === 'slot' && r.sheet === sheetId(d)))
 				return plan;
 			const keepBoard = !board || plan.artworkOnly;
-			const keepSlot = r => r.kind === 'cutout' ? keepBoard : r.sheet !== sheetId(d);
+			const keepSlot = r => r.kind === 'cutout' ? keepBoard : r.sheet !== sheetId(d) || d.pcbRetained?.includes(r.id);
 			try {
 				// 放置方案已对复杂外框解码。按简化流程处理的外框（如单个 SDK 矩形）
 				// 只需在生成缩略图时做这一步转换。

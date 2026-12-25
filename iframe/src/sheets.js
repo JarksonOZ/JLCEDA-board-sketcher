@@ -1,7 +1,7 @@
 import { erase } from './commands.js';
 import { curveDomain, equationSymbols, mapEquationNames } from './equations.js';
 import { blank, copy, entity, entityPoints, outlines, patternTransforms, point, rule } from './geometry.js';
-import { textLayer } from './pcb-layers.js';
+import { readLayerKey, textLayer } from './pcb-layers.js';
 
 export const sheetId = sheet => sheet.sheetId || 'main';
 export const sheetName = sheet => sheet.sheetName || '草图 1';
@@ -245,13 +245,16 @@ export function syncSketchReferences(book, solve) {
 // 绑定 ID 保存在草图页上，避免随实体复制。每条 PCB 路径可拆为多段共用端点的边，
 // 但只对应一个写回目标。
 export function importPCBEdits(doc, draft, keys, reread = false) {
+	const recovered = draft?.pcbRetained?.some(id => !doc.pcbRetained?.includes(id));
+	if (recovered)
+		doc.pcbRetained = [...draft.pcbRetained];
 	const old = doc.pcbEdits || [];
-	const keep = old.filter(e => !reread && keys.includes(e.key));
+	const keep = old.filter(e => !reread && keys.includes(readLayerKey(e.key)));
 	const remove = old.filter(e => !keep.includes(e)).flatMap(e => e.members).filter(id => doc.entities[id]);
 	const visible = new Set(keep.map(e => e.id));
-	const add = (draft?.pcbEdits || []).filter(e => keys.includes(e.key) && !visible.has(e.id));
+	const add = (draft?.pcbEdits || []).filter(e => keys.includes(readLayerKey(e.key)) && !visible.has(e.id));
 	if (!add.length && old.length === keep.length)
-		return false;
+		return !!recovered;
 	if (remove.length)
 		erase(doc, remove, { keepMissingReferences: false });
 	const points = new Map();
@@ -284,6 +287,12 @@ export function replaceBoardGeometry(book, imported) {
 	}
 	result.pcbOutline = imported.pcbOutline;
 	result.pcbReadRevision = imported.pcbReadRevision;
+	for (const key of ['pcbReadIssue', 'pcbArcsRecovered', 'pcbReadReport']) {
+		if (imported[key])
+			result[key] = imported[key];
+		else
+			delete result[key];
+	}
 	const ids = new Map([['O', 'O']]);
 	for (const [id, p] of Object.entries(imported.points)) {
 		if (id === 'O')

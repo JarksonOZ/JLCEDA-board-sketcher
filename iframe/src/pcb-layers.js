@@ -9,9 +9,25 @@ export const layers = {
 	maskTop: '顶层阻焊',
 	maskBottom: '底层阻焊',
 	cutout: '挖槽区域',
-	keepout: '禁止区域',
+	keepoutTop: '顶层禁止区域',
+	keepoutBottom: '底层禁止区域',
+	keepout: '多层禁止区域',
 };
-const layerIds = { board: 11, silkTop: 3, silkBottom: 4, maskTop: 5, maskBottom: 6, cutout: 12, keepout: 12 };
+const layerIds = { board: 11, silkTop: 3, silkBottom: 4, maskTop: 5, maskBottom: 6, cutout: 12, keepoutTop: 1, keepoutBottom: 2, keepout: 12 };
+// 禁止区域共用一个读取权限，原位编辑另行保留实际铜层编号。
+export const readLayerKey = key => key === 'keepoutTop' || key === 'keepoutBottom' ? 'keepout' : key;
+export const readLayerName = key => readLayerKey(key) === 'keepout' ? '禁止区域' : layers[key];
+export function keepoutLayer(layer) {
+	if (layer === 1 || layer === 2)
+		return layer === 1 ? 'keepoutTop' : 'keepoutBottom';
+	if (layer === 12 || (Number.isInteger(layer) && layer >= 15 && layer <= 44))
+		return 'keepout';
+}
+export function layerLabel(key, pcbLayerId) {
+	if (key === 'keepout' && Number.isInteger(pcbLayerId) && pcbLayerId >= 15 && pcbLayerId <= 44)
+		return `内层${pcbLayerId - 14}禁止区域`;
+	return layers[key];
+}
 export const textLayer = key => ['silkTop', 'silkBottom', 'maskTop', 'maskBottom'].includes(key);
 export function textPlacement(d, group) {
 	const e = group.e;
@@ -55,8 +71,10 @@ function nativeTextOutput(d, g, layer, style) {
 	return { kind: 'text', layer, owner: g.id, source: ['TEXT', ...pcbPoint(t.a), resolvedText(d, g.e), height, t.angle, t.mirror, ...options] };
 }
 function validEditLayer({ kind, key, layer }) {
-	if (kind === 'keepout')
-		return key === 'keepout' && ([1, 2, 12].includes(layer) || (Number.isInteger(layer) && layer >= 15 && layer <= 44));
+	if (kind === 'keepout') {
+		const scope = keepoutLayer(layer);
+		return !!scope && (key === 'keepout' || key === scope);
+	}
 	if (kind === 'slot')
 		return key === 'cutout' && layer === 12;
 	return ['text', 'stroke', 'line', 'arc', 'mask'].includes(kind) && textLayer(key) && layerIds[key] === layer;
@@ -150,7 +168,11 @@ export function pcbOutputs(d) {
 		if (!g.map && direct.has(g.id))
 			continue;
 		const key = g.e.layer || 'board';
-		const layer = layerIds[key];
+		// 旧版单层区域的副本及内层阵列没有原位绑定，仍按原层输出。
+		const retained = key === 'keepout' && g.e.singleLayerKeepout;
+		const layer = retained ? g.e.pcbLayerId : layerIds[key];
+		if (retained && (!keepoutLayer(layer) || layer === 12))
+			throw Object.assign(new Error('单层禁止区域缺少有效的原始层号'), { ids: [g.id] });
 		if (!layer)
 			throw Object.assign(new Error('草图实体的输出层无效'), { ids: [g.id] });
 		if (g.e.kind === 'text') {
@@ -186,12 +208,14 @@ export function pcbOutputs(d) {
 			for (const path of chains(edges)) items.push({ kind: 'stroke', layer, segments: path, owner: g.id, source: pcbSource(path) });
 		}
 		else {
-			if (!areas.has(key))
-				areas.set(key, []);
-			areas.get(key).push(...edges);
+			// 只在同一层的同类区域中判断内外环，挖槽与多层禁止区域都用 12。
+			const group = readLayerKey(key) === 'keepout' ? layer : key;
+			if (!areas.has(group))
+				areas.set(group, { key, layer, edges: [] });
+			areas.get(group).edges.push(...edges);
 		}
 	}
-	for (const [key, edges] of areas) {
+	for (const { key, layer, edges } of areas.values()) {
 		if (key === 'board') {
 			items.unshift(...classifyContours(edges).map(loop => ({ ...loop, layer: loop.kind === 'outline' ? 11 : 12, board: true })));
 			continue;
@@ -200,12 +224,12 @@ export function pcbOutputs(d) {
 		const rings = chains(edges, !mask);
 		const closed = ring => ring[0].k === 'C' || dist(ring[0].a, ring.at(-1).b) < 0.00003;
 		for (const ring of rings.filter(r => !closed(r)))
-			items.push({ kind: 'stroke', layer: layerIds[key], owner: ring[0].owner, segments: ring, source: pcbSource(ring) });
+			items.push({ kind: 'stroke', layer, owner: ring[0].owner, segments: ring, source: pcbSource(ring) });
 		for (const group of areaGroups(rings.filter(closed))) {
 			const segments = group.flatMap(l => l.segments);
 			const source = group.length === 1 ? pcbSource(segments) : group.map((loop, i) => areaPath(loop, i === 0));
 			const kind = mask ? 'mask' : key === 'cutout' ? 'slot' : 'keepout';
-			items.push({ kind, layer: layerIds[key], owner: segments[0].owner, segments, source });
+			items.push({ kind, layer, owner: segments[0].owner, segments, source });
 		}
 	}
 	if (!items.length)

@@ -108,6 +108,7 @@ export function rectifyPicture(image, corners, aspect) {
 	}
 	const data = new Uint8ClampedArray(width * height * 4);
 	const bg = backdrop(image);
+	let sampled = 0;
 	for (let y = 0; y < height; y++) {
 		const t = top + (y + 0.5) / referenceHeight;
 		for (let x = 0; x < width; x++) {
@@ -116,11 +117,14 @@ export function rectifyPicture(image, corners, aspect) {
 			const px = a.x + (s * k * u.x + t * l * v.x) / z;
 			const py = a.y + (s * k * u.y + t * l * v.y) / z;
 			const i = (x + y * width) * 4;
-			if (px >= 0 && px <= w && py >= 0 && py <= h)
+			if (px >= 0 && px <= w && py >= 0 && py <= h) {
 				samplePixel(image, px, py, data, i);
-			else
+				sampled++;
+			}
+			else {
 				data.set(bg, i);
+			}
 		}
 	}
-	return { width, height, data, referenceWidth, project };
+	return { width, height, data, sampled, referenceWidth, referenceHeight, referenceOrigin: project(a), project };
 }
